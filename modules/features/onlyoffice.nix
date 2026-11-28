@@ -81,7 +81,20 @@ in
                 ln -s "$d" "$out/share/$(basename "$d")"
               done
               for f in ${cfg.package}/share/applications/*.desktop; do
-                sed "s|${cfg.package}/bin/onlyoffice-desktopeditors|$out/bin/onlyoffice-desktopeditors|g" \
+                # Strip the text/* MimeType claims (text/plain, text/markdown,
+                # text/csv, text/tab-separated-values): OnlyOffice otherwise
+                # wins gio's fallback for plain-text subtypes (json, nix, sh,
+                # …) even where mimeapps.list pins a default. The text pins in
+                # hosts/yoga/home.nix plus this strip keep everything
+                # text-like in GNOME Text Editor; the office family stays.
+                # -e on BOTH scripts is load-bearing: GNU sed permutes
+                # arguments, so a bare leading script next to any later -e is
+                # parsed as an input FILENAME and the build dies with
+                # "sed: can't read s|…|g" (latent since the MimeType strip
+                # landed in ed2cca2; first exercised 2026-11-28).
+                sed \
+                  -e "s|${cfg.package}/bin/onlyoffice-desktopeditors|$out/bin/onlyoffice-desktopeditors|g" \
+                  -e '/^MimeType=/{s|text/[^;]*;||g}' \
                   "$f" > "$out/share/applications/$(basename "$f")"
               done
             '';

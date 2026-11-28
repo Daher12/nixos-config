@@ -271,11 +271,36 @@ in
       # Firefox already delegates obsidian:// to the system default
       # (handlers.json action 4 = useSystemDefault); the pin is what it
       # resolves through.
-      mimeApps = {
-        defaultApplications."x-scheme-handler/zcode" = [ "zcode.desktop" ];
-        defaultApplications."x-scheme-handler/obsidian" = [ "obsidian.desktop" ];
-        associations.added."x-scheme-handler/obsidian" = [ "obsidian.desktop" ];
-      };
+      #
+      # Text pins (2026-11-28): OnlyOffice's desktop file claims the text/*
+      # types, so gio's fallback landed there and the GUI "set as default"
+      # could never persist against the store symlink. Everything text-like
+      # goes to GNOME Text Editor; OnlyOffice keeps the office family (ooxml,
+      # odf, rtf, iWork, visio, wps). Its text/* claims are also stripped in
+      # modules/features/onlyoffice.nix so text/plain subtypes (json, nix,
+      # sh, …) can't fall through to it. The added associations register
+      # Text Editor for the types its desktop file doesn't advertise (it
+      # only claims text/plain + x-zerosize).
+      mimeApps =
+        let
+          textEditor = "org.gnome.TextEditor.desktop";
+        in
+        {
+          defaultApplications = {
+            "x-scheme-handler/zcode" = [ "zcode.desktop" ];
+            "x-scheme-handler/obsidian" = [ "obsidian.desktop" ];
+            "text/plain" = [ textEditor ];
+            "text/markdown" = [ textEditor ];
+            "text/csv" = [ textEditor ];
+            "text/tab-separated-values" = [ textEditor ];
+          };
+          associations.added = {
+            "x-scheme-handler/obsidian" = [ "obsidian.desktop" ];
+            "text/markdown" = [ textEditor ];
+            "text/csv" = [ textEditor ];
+            "text/tab-separated-values" = [ textEditor ];
+          };
+        };
 
       userDirs = {
         enable = true;
