@@ -315,8 +315,8 @@ let
         moving variant.
 
         mnamer-tools import-test
-        mnamer-tools import-overview [--guess] [--ascii]  # boxed table + prompt
-        mnamer-tools kinder-import-overview [--guess] [--ascii]
+        mnamer-tools import-overview [--guess] [--ascii] [--no-prompt]
+        mnamer-tools kinder-import-overview [--guess] [--ascii] [--no-prompt]
         mnamer-tools import-guess-test
         mnamer-tools kinder-import-guess-test
         mnamer-tools review [--no-suggest] [--ascii]  # table + suggestions + picks
@@ -336,13 +336,15 @@ let
 
         Wrong-match handling (import-overview): matched rows are screened
         for suspicious assignments (numeric-only titles, low title
-        similarity, year mismatch). Flagged rows drop into an amber
-        SUSPICIOUS section, are excluded from y, and are handled at the
-        prompt: <row>:<provider>-<id> (tmdb|tvdb|tvmaze; bare id = lane
-        provider for series) previews through mnamer --test plus the id
-        directive and moves the file on accept; <row>:ok accepts a
-        flagged row as matched. Outside the prompt: raw / kinder-raw
-        with --id-* directives, ONE file per invocation.
+        similarity, year mismatch) and offered as per-file fix cards —
+        top-3 researched matches each, answered 1-n = use match,
+        k = keep mnamer's, i = type an id, Enter = leave in lane; then
+        ONE y/N imports everything accepted. --no-prompt skips cards and
+        question (table + would-import summary, nothing moves; exit 3 =
+        declined at the final prompt, exit 1 = mnamer failure). Plain
+        import/import-test do NOT screen matches. Escape hatch outside
+        the cards: raw / kinder-raw with --id-* directives, ONE file per
+        invocation.
       EOF
                 exit 1
                 ;;

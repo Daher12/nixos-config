@@ -10,17 +10,20 @@
 #   2. extract  — unrarall at the lane top, then in first- and second-level
 #      subdirs that still hold .rar sets (folder-shaped releases, e.g.
 #      kinder/<Release>/*.rar live one level deeper).
-#   3. import   — mnamer-tools import-test → confirm → import; the wrapper's
-#      source dir is retargeted to the lane (features.mnamer.paths.downloads).
-#      A $LANE/kinder sub-lane imports FIRST via mnamer-tools kinder-*
-#      (second config → Kinder-Filme/Kinder-Serien): sort kids releases
-#      into that subdir before confirming. The main config ignores the
-#      kinder subtree (module-generated /kinder/ ignore), so a declined or
-#      partially-matched kinder import can't leak kids titles into the
-#      main libraries — the normal import always runs afterwards. Both
-#      configs are safe by default (no_guess): files without a metadata
-#      hit stay in place and are reported as leftovers.
-#      --test stops after the dry run; a declined confirm skips the import.
+#   3. import   — mnamer-tools import-overview, kinder lane first: table,
+#      wrong-match fix cards (top-3 researched matches per flagged file),
+#      one y/N. Exit 3 = declined at the prompt (files stay, pipeline
+#      continues); exit 1 = mnamer failure (stage fails, prune stays
+#      locked). A $LANE/kinder sub-lane imports FIRST via the kinder
+#      overview (second config → Kinder-Filme/Kinder-Serien): sort kids
+#      releases into that subdir before confirming. The main config
+#      ignores the kinder subtree (module-generated /kinder/ ignore), so
+#      a declined or partially-matched kinder import can't leak kids
+#      titles into the main libraries — the normal import always runs
+#      afterwards. Both configs are safe by default (no_guess): files
+#      without a metadata hit stay in place and are reported as
+#      leftovers.
+#      --test shows both overview tables (--no-prompt) and stops.
 #   4. prune    — confirm-gated: delete extracted *.rar/*.r00-style sets
 #      and now-empty dirs inside the lane. Archives whose extraction
 #      FAILED are never deleted (stage-2 failure ledger). Never runs
@@ -65,8 +68,8 @@ EXTRACT_FAILED=( )
 usage() {
   print "Usage: media-import [--no-download] [--test] [--help]"
   print "  --no-download  skip stage 1 (aria2c)"
-  print "  --test         dry run: download + extract + import-test only,"
-  print "                 no import, no prune"
+  print "  --test         dry run: download + extract + overview tables"
+  print "                 (--no-prompt) only, no import, no prune"
 }
 
 confirm() {
@@ -222,27 +225,37 @@ stage_import() {
   # (no_guess) and still exits 0, so a flat count would over-report.
   local kinder_lane="$LANE/kinder"
   local kinder_before
+  local ov_rc=0
   if [[ -d $kinder_lane ]]; then
     kinder_before=$(count_media "$kinder_lane")
     if (( kinder_before > 0 )); then
       print "kinder sub-lane: $kinder_before media files (→ Kinder-Filme/Kinder-Serien)"
-      mnamer-tools kinder-import-test
       if (( TEST_ONLY )); then
+        # --no-prompt: table + would-import summary only, nothing moves.
+        mnamer-tools kinder-import-overview --no-prompt
         # `print --`: the message starts with "--test", which print would
         # otherwise parse as options ("bad option: -t").
         print -- "--test: kinder import skipped"
-      elif confirm "import the kinder titles"; then
-        if ! mnamer-tools kinder-import; then
+      else
+        # The overview asks its own fix-card + import questions and
+        # signals the outcome via exit code (0 ran · 3 declined at the
+        # prompt · 1 mnamer failure). err_return is active in stage
+        # functions, so the non-zero rc is captured with the per-command
+        # tested context (`|| ov_rc=$?`), never a bare call.
+        ov_rc=0
+        mnamer-tools kinder-import-overview || ov_rc=$?
+        if (( ov_rc == 3 )); then
+          print "kinder import declined — sub-lane stays as is"
+        elif (( ov_rc != 0 )); then
           print -u2 "kinder import reported failures — prune stays locked this run"
           return 1
+        else
+          KINDER_IMPORTED=$(( kinder_before - $(count_media "$kinder_lane") ))
+          # A successful kinder import also unlocks prune (confirm-gated):
+          # its extracted rar sets sit in the sub-lane and are covered by
+          # the same failed-set ledger as the main lane.
+          DID_IMPORT=1
         fi
-        KINDER_IMPORTED=$(( kinder_before - $(count_media "$kinder_lane") ))
-        # A successful kinder import also unlocks prune (confirm-gated):
-        # its extracted rar sets sit in the sub-lane and are covered by
-        # the same failed-set ledger as the main lane.
-        DID_IMPORT=1
-      else
-        print "kinder import declined — sub-lane stays as is"
       fi
     fi
   fi
@@ -259,16 +272,20 @@ stage_import() {
     return 0
   fi
   print "media files in main lane: $before"
-  mnamer-tools import-test
   if (( TEST_ONLY )); then
+    mnamer-tools import-overview --no-prompt
     print -- "--test: main import skipped (both previews above were dry runs)"
     return 0
   fi
-  if ! confirm "proceed with import"; then
+  # Same exit-code contract as the kinder block above (0 ran · 3
+  # declined · 1 failed); a decline still lets prune run via kinder's
+  # DID_IMPORT, a failure fails the stage.
+  ov_rc=0
+  mnamer-tools import-overview || ov_rc=$?
+  if (( ov_rc == 3 )); then
     print "import declined — files stay in the lane"
     return 0
-  fi
-  if ! mnamer-tools import; then
+  elif (( ov_rc != 0 )); then
     # No prune-lock claim here: a successful kinder import earlier in this
     # stage already unlocked prune (correctly — its media moved out), and
     # prune only ever deletes archives whose extraction succeeded.
