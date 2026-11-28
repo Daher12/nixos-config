@@ -29,7 +29,7 @@ Personal, machine-wide rules applied in every opencode session. Project-level
 
 ## Agent knowledge base
 
-- Durable agent knowledge (incident records, audits, executed plans) is mirrored per project under `~/nixos-config/docs/knowledge/` — subdirs: `nixos-config/`, `optimized_network/` (RouterOS), `default/` (cross-project), `cleanyourtv/`. Before non-trivial work in one of those areas, read the matching `MEMORY.md` index there and any entries it flags as relevant; keep the records updated only in the tool that owns them (ZCode auto-memory re-exports via `~/nixos-config/scripts/export-zcode-memory`).
+- Durable agent knowledge (incident records, audits, executed plans) is mirrored per project under `~/nixos-knowledge/` (local-only, not part of any repo) — subdirs: `nixos-config/`, `optimized_network/` (RouterOS), `default/` (cross-project), `cleanyourtv/`. Before non-trivial work in one of those areas, read the matching `MEMORY.md` index there and any entries it flags as relevant; keep the records updated only in the tool that owns them (ZCode auto-memory re-exports via `~/nixos-config/scripts/export-zcode-memory`).
 
 ## FORCE override
 

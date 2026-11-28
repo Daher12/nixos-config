@@ -41,7 +41,7 @@ in
     # (~/.config/opencode/skills/<name>/SKILL.md). Sourced from the ZCode
     # plugin cache (documents 0.2.1 / pdf 0.2.2, 2026-11-01) with the
     # ZCode-only file-citation sections replaced by plain path reporting —
-    # see docs/opencode-migration.md. ZCode-bound skills (browser-use,
+    # see ~/nixos-knowledge/opencode-migration.md (local-only). ZCode-bound skills (browser-use,
     # computer-use, *-viewer, …) are intentionally not ported.
     xdg.configFile = builtins.listToAttrs (
       map
@@ -156,7 +156,7 @@ in
             "jq *" = "allow";
             # Curated from the ZCode bash allow-rulesets (2026-11-01 export of
             # ~480 accumulated approvals; frequency-ranked, see
-            # docs/opencode-migration.md): read-only inspection plus the
+            # ~/nixos-knowledge/opencode-migration.md): read-only inspection plus the
             # house-standard build/eval/format gate commands. Deliberately
             # NOT auto-allowed: nix flake update, nix store gc/delete, sops,
             # nixos-rebuild beyond dry-build, and test-suite vm/full (those

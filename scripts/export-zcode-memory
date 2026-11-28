@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
-# Mirror the ZCode auto-memory archive into docs/knowledge/ so opencode (and
-# any other agent) reads the same knowledge base. Run this periodically while
-# both tools are in use, and once more on migration day before retiring ZCode
-# (docs/opencode-migration.md).
+# Mirror the ZCode auto-memory archive into the local-only knowledge dir
+# ~/nixos-knowledge (override with KNOWLEDGE_DIR) so opencode (and any other
+# agent) reads the same knowledge base. The archive is NOT part of this repo —
+# removed from git and purged from its history 2026-11-29; never re-commit it.
+# Run periodically while both tools are in use, and once more on migration day
+# before retiring ZCode (~/nixos-knowledge/opencode-migration.md).
 #
 #   scripts/export-zcode-memory            # mirror the allowlisted projects
 #   scripts/export-zcode-memory --check    # only report drift + secret scan
 #
 # Layout: ~/.zcode/cli/memories/projects/<name>-<hash>/memory/<files>.md
-#      -> docs/knowledge/<name>/  (hash suffix stripped)
+#      -> ~/nixos-knowledge/<name>/  (hash suffix stripped)
 #
-# Secrets never reach the repo: every sync is staged in a temp dir and scanned
-# BEFORE anything lands under docs/knowledge (2026-11-01: one LiteLLM master
-# key found this way, now redacted in BOTH stores; value stays recoverable via
-# the sops readback noted in that memory).
+# Secrets never reach the archive: every sync is staged in a temp dir and
+# scanned BEFORE anything lands under the knowledge dir (2026-11-01: one
+# LiteLLM master key found this way, now redacted in BOTH stores; value stays
+# recoverable via the sops readback noted in that memory).
 set -euo pipefail
 
 SRC="${ZCODE_MEM_DIR:-$HOME/.zcode/cli/memories/projects}"
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DST="$REPO_ROOT/docs/knowledge"
+DST="${KNOWLEDGE_DIR:-$HOME/nixos-knowledge}"
 mode="${1:---sync}"
 CHECK=0
 [ "$mode" = "--check" ] && CHECK=1
@@ -61,7 +62,7 @@ done
 # House rule: no secrets in plain files. Scan the staged copy so a hit is
 # reported without the key ever being written into the repo tree.
 if [ -n "$(grep -rInE 'sk-[A-Za-z0-9]{20,}|BEGIN (RSA|OPENSSH|EC) PRIVATE|ghp_[A-Za-z0-9]{20,}' "$stage" 2>/dev/null || true)" ]; then
-  echo "SECRET SCAN HITS — nothing written to docs/knowledge:" >&2
+  echo "SECRET SCAN HITS — nothing written to the knowledge dir:" >&2
   grep -rInE 'sk-[A-Za-z0-9]{20,}|BEGIN (RSA|OPENSSH|EC) PRIVATE|ghp_[A-Za-z0-9]{20,}' "$stage" >&2 || true
   exit 2
 fi

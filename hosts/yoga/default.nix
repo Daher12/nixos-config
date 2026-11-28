@@ -547,6 +547,10 @@
           "Vorlagen"
           "Videos"
           "nixos-config"
+          # Agent-knowledge archive + history backup bundle. Local-only by
+          # design: docs/ left the repo and was purged from its git history
+          # (2026-11-29) — never re-commit it.
+          "nixos-knowledge"
         ];
       };
     };
