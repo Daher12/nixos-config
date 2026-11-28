@@ -48,5 +48,55 @@ in
         RestartSec = 5;
       };
     };
+
+    # EC rfkill wedge, bluetooth side (journal 2026-11-28): this hardware
+    # soft-blocks both bluetooth rfkills (ideapad_bluetooth + hci0) at every
+    # boot and resume, leaving the controller Powered:no/off-blocked, so
+    # bluetoothd fails its init (BAP/ISO lines, "Failed to set mode: Failed
+    # (0x03)", both bonded BLE devices fail to re-add). iwd self-heals the
+    # identical wifi-side wedge; nothing did this for BT. Unblock at boot
+    # and after every suspend/hibernate resume (same sleep-target idiom as
+    # yoga-wifi-resume-heal), then make the power state deterministic.
+    #
+    # The sysfs gate + hard timeout are load-bearing: bluetoothctl BLOCKS
+    # FOREVER when org.bluez is not on D-Bus (BT-less hardware: bluetoothd
+    # skips itself via ConditionPathIsDirectory=/sys/class/bluetooth, and a
+    # wantedBy=multi-user oneshot that never exits holds the whole target —
+    # host-units-smoke hit the 900 s boot timeout exactly this way on
+    # 2026-11-28). `|| true` guards exit codes, not hangs. The poll also
+    # covers the real-machine case: after the rfkill unblock the USB device
+    # must re-enumerate before hci0 exists to power on.
+    systemd.services.bt-unblock = {
+      description = "Unblock Bluetooth radio (EC rfkill wedge)";
+      wantedBy = [
+        "multi-user.target"
+        "suspend.target"
+        "hibernate.target"
+      ];
+      after = [
+        "bluetooth.service"
+        "suspend.target"
+        "hibernate.target"
+      ];
+      serviceConfig.Type = "oneshot";
+      path = [
+        pkgs.coreutils
+        pkgs.util-linux
+        pkgs.bluez
+      ];
+      script = ''
+        rfkill unblock bluetooth || true
+        i=0
+        while [ "$i" -lt 10 ] && ! ls /sys/class/bluetooth/ 2>/dev/null | grep -q '^hci'; do
+          sleep 1
+          i=$((i + 1))
+        done
+        if ls /sys/class/bluetooth/ 2>/dev/null | grep -q '^hci'; then
+          timeout 10 bluetoothctl power on || true
+        else
+          echo "no HCI adapter after rfkill unblock (BT-less hardware?) - done"
+        fi
+      '';
+    };
   };
 }

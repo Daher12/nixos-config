@@ -145,11 +145,23 @@
     wireless.iwd.settings = {
       General = {
         RoamRetryInterval = 120;
-        RoamThreshold = -74;
-        RoamThreshold5G = -80;
+        # 2.4→5GHz bias, retuned 2026-11-28 (the -74/-80/2.0 combo let a
+        # mediocre 5GHz lose to a mediocre 2.4GHz too often where both are
+        # visible). BandModifier5GHz 2.5 is the main lever (BSS ranking);
+        # RoamThreshold -73 re-evaluates a weakening 2.4GHz link slightly
+        # sooner so a visible 5GHz can win the roam scan (NOT the -70
+        # default — that re-arms the Oct 2026 band flap, comment above);
+        # RoamThreshold5G -82 holds a 5GHz link 2dB deeper before fleeing.
+        # Revert to -74/-80/2.0 if roam-info counts at fixed positions
+        # climb back toward October levels. The 2026-11-28 audit also
+        # found the evening-desk spot sees NO 5GHz BSS at all (2.4GHz ch1
+        # only, -63..-83dBm) — thresholds cannot conjure coverage; that
+        # spot needs an AP-side fix.
+        RoamThreshold = -73;
+        RoamThreshold5G = -82;
       };
       Rank = {
-        BandModifier5GHz = 2.0;
+        BandModifier5GHz = 2.5;
       };
     };
 
@@ -348,9 +360,16 @@
     # iwd's retry recovers it in seconds). Wait out the normal reconnect,
     # then cycle the radio once and give iwd 40s to reassociate. Always
     # exits 0 — "no known network nearby" is normal, not a unit failure.
-    # Hibernate resumes as a fresh boot here (HibernateMode=shutdown below),
-    # where hibernate.target is never activated; that path relies on the
-    # boot-time self-recovery, and suspend is the observed failure mode.
+    # HibernateMode=shutdown below only changes the power-off path; resume
+    # restores the SAME boot (verified 2026-11-28 — the hibernate-spanning
+    # boot kept one boot id), and hibernate.target is reached at resume
+    # (oneshot semantics: active only after the sleep completes), so this
+    # unit legitimately runs once per wake — suspend-queued at s2idle wakes,
+    # hibernate-queued at image resumes. The suspend-then-hibernate bug was
+    # that the suspend-queued instance, frozen mid-sleep through the
+    # hibernate, ALSO completed at image resume and raced the fresh one —
+    # every such cycle logged a premature radio cycle (12/12, journal
+    # Nov 8-28 2026) — hence the hibernate-crossing re-wait in the script.
     services.yoga-wifi-resume-heal = {
       description = "Post-resume wifi radio heal (EC rfkill wedge)";
       # Resume idiom: jobs wanted by the sleep targets are queued at sleep
@@ -370,14 +389,28 @@
         Type = "oneshot";
         TimeoutStartSec = "2min";
       };
-      path = [ pkgs.networkmanager ];
+      path = [
+        pkgs.networkmanager
+        pkgs.systemd
+      ];
       # Match the full state token "100 (connected": a bare "connected"
       # pattern also matches "30 (disconnected)" and the heal would never
       # fire (caught in QC 2026-10-28).
       script = ''
         sleep 8
+        # If a hibernate COMPLETED after this unit started, the sleep above
+        # was frozen mid-wait through it and expired instantly at image
+        # resume — restart the wait window before judging (see the comment
+        # above; plain s2idle never trips this: systemd-hibernate.service
+        # reports 0 when it never ran this boot).
+        unit_start=$(systemctl show yoga-wifi-resume-heal.service -p InactiveExitTimestampMonotonic --value)
+        hib_done=$(systemctl show systemd-hibernate.service -p ActiveEnterTimestampMonotonic --value)
+        if [ -n "$hib_done" ] && [ "$hib_done" -gt "$unit_start" ] 2>/dev/null; then
+          echo "slept through hibernate entry - restarting connection wait"
+          sleep 8
+        fi
         if nmcli -t -f GENERAL.STATE device show wlan0 2>/dev/null | grep -q '100 (connected'; then
-          echo "wifi connected 8s after resume, no heal needed"
+          echo "wifi connected after resume wait, no heal needed"
           exit 0
         fi
         echo "wlan0 not connected 8s after resume - cycling radio (EC rfkill wedge heal)"
@@ -397,6 +430,21 @@
         exit 0
       '';
     };
+
+    # Boot de-stall (2026-11-28 audit): systemd-tpm2-setup takes ~4s on
+    # this TPM (3x Esys_NV_DefineSpace 0x14c retries) and its upstream
+    # Before=sysinit.target puts that on the critical path — sysinit.target
+    # entered 1ms after the unit finished while every other dependency was
+    # done 3.2s earlier. LUKS here is passphrase-only (no TPM2 keyslot), so
+    # nothing at boot needs the SRK this early. The empty list item is
+    # load-bearing: drop-in list semantics reset Before= to empty, then
+    # re-add only shutdown.target. Verify after switch:
+    #   systemctl show systemd-tpm2-setup -p Before
+    # Delete this override if systemd-cryptenroll TPM auto-unlock is added.
+    services.systemd-tpm2-setup.unitConfig.Before = lib.mkForce [
+      ""
+      "shutdown.target"
+    ];
   };
 
   services = {
