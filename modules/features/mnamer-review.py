@@ -765,6 +765,11 @@ def suspicious_queries(basename):
     for um, asc in _UMLAUTS:
         umlaut_from_ascii = umlaut_from_ascii.replace(asc, um)
     queries.append(umlaut_from_ascii)  # Dornroeschen -> Dornröschen
+    for v in list(queries):
+        if " und " in v:
+            queries.append(v.replace(" und ", " and "))
+        if " and " in v:
+            queries.append(v.replace(" and ", " und "))
     seen, out = set(), []
     for q in queries:
         q = q.strip()
@@ -1273,8 +1278,13 @@ def review_lane(lane, mnamer, do_suggest, ui):
     provider_note = False
     for r in unmatched:
         kind = "movie" if "movie" in (r["media"] or "").lower() else "series"
-        q = query_variants(r["basename"])
-        cands, failed = search_candidates(q, kind, lane["episode_api"])
+        # Same research quality as the import fix cards: the loose query
+        # variant leads on numeric titles ("12 12 12" — query_variants'
+        # strict cleaning zeroes them), TvMaze is the second opinion.
+        q = suspicious_queries(r["basename"])
+        cands, failed = search_candidates(
+            q, kind, lane["episode_api"], tvmaze_fallback=(kind == "series")
+        )
         provider_note = provider_note or failed
         print(f"\n {ui.g['pick']} {ui.bold(rel(d, r['source']))}")
         if cands:
@@ -1284,15 +1294,55 @@ def review_lane(lane, mnamer, do_suggest, ui):
                 tone = ui.green if score >= 0.8 else ui.amber
                 print("  " + tone(line))
         else:
-            print(ui.dim("    (no research hits)"))
+            print(ui.dim("    (no research hits — i to type an id)"))
         if r["basename"] in guess_dest:
             print(ui.amber(f"    g) guess: {guess_dest[r['basename']]}  [unverified]"))
-        ans = _ask(ui.bold(f"  {ui.g['pick']} pick") + " [1-3/g/s]: ")
+        ans = _ask(ui.bold(f"  {ui.g['pick']} pick") + " [1-3/g/i/s]: ")
         if ans is None:
             print(ui.dim(ui.clean("   (input ended — remaining files skipped)")))
             break
         if ans == "g" and r["basename"] in guess_dest:
             picks.append({"rec": r, "guess": True, "label": "filename guess"})
+        elif ans == "i":
+            # Typed-id escape: force a known provider id when the
+            # research found nothing (or the user knows better). The
+            # directive is --test-previewed before it lands in the plan
+            # — the previewed move IS the executed one (run_picks
+            # directive branch), same contract as the import fix cards.
+            while True:
+                raw = _ask(ui.bold("  id (e.g. 84261, tvdb-450094): "))
+                if raw is None:
+                    print(ui.dim(ui.clean(
+                        "   (input ended — remaining files skipped)"
+                    )))
+                    return picks
+                directive = parse_manual_id(raw, kind, lane["episode_api"])
+                if directive[0] is None:
+                    print(ui.red(f"   [{ui.g['fail']}] {directive[1]}"))
+                    continue
+                dest = preview_directive(
+                    mnamer, lane["config"], r["source"], directive
+                )
+                if not dest:
+                    print(ui.red(
+                        f"   [{ui.g['fail']}] {directive[0]}={directive[1]}"
+                        " matched nothing — try again or s to skip"
+                    ))
+                    continue
+                print(ui.green(
+                    f"   [{ui.g['ok']}] will move to "
+                    f"{ui.clean(lib_rel(dest, roots))}"
+                ))
+                picks.append(
+                    {
+                        "rec": r,
+                        "guess": False,
+                        "cand": None,
+                        "label": f"typed {directive[0]}={directive[1]}",
+                        "directive": directive,
+                    }
+                )
+                break
         elif ans in {"1", "2", "3"} and cands and int(ans) <= len(cands):
             c = cands[int(ans) - 1]
             picks.append(
@@ -1344,14 +1394,14 @@ def run_picks(lane, mnamer, picks, ui):
             ]
         else:
             c = p["cand"]
-            if c["provider"] == "tmdb":
-                flag, prov_id = "--id-tmdb", c["id"]
-            else:  # tmdb-tv series pick — resolve to the lane's provider
-                try:
-                    flag, prov_id = resolve_series_ids(c, lane["episode_api"])
-                except Exception as exc:
-                    print(ui.red(f"   [{ui.g['fail']} id-resolve] {p['rec']['basename']}: {exc}"))
-                    continue
+            # One resolver for every provider shape (tmdb movie, tmdb-tv
+            # series, tvmaze direct/tvdb) — the review table can carry
+            # tvmaze candidates since the second-opinion research.
+            try:
+                flag, prov_id = pick_directive(c, lane)
+            except Exception as exc:
+                print(ui.red(f"   [{ui.g['fail']} id-resolve] {p['rec']['basename']}: {exc}"))
+                continue
             argv = [
                 mnamer,
                 "--config-path",
@@ -1393,8 +1443,10 @@ def main():
     ap = argparse.ArgumentParser(
         prog="mnamer-tools review",
         description="Overview table (matched/unmatched) per lane, researched"
-        " rename suggestions for unmatched files, picked renames executed"
-        " through mnamer --id-* directives (never moves files itself).",
+        " rename suggestions for unmatched files (1-3 = use, g = filename"
+        " guess, i = force a known provider id, s = skip), picked renames"
+        " executed through mnamer --id-* directives (never moves files"
+        " itself).",
     )
     ap.add_argument("--mnamer", required=True, help="mnamer executable path")
     ap.add_argument(

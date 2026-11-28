@@ -319,7 +319,7 @@ let
         mnamer-tools kinder-import-overview [--guess] [--ascii] [--no-prompt]
         mnamer-tools import-guess-test
         mnamer-tools kinder-import-guess-test
-        mnamer-tools review [--no-suggest] [--ascii]  # table + suggestions + picks
+        mnamer-tools review [--no-suggest] [--ascii]  # table + suggestions + picks (1-3/g/i/s)
         mnamer-tools movies-test
         mnamer-tools shows-test
         mnamer-tools import
