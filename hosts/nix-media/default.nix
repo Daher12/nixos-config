@@ -12,36 +12,18 @@ let
   sshPort = 26;
   nfsPort = 2049;
 
-  # Staging lane for the media pipeline: the ONLY directory media-import /
-  # unrarall / (retargeted) mnamer-tools operate on. The downloads top
-  # level stays a manual parking zone — stray files and old archives there
-  # are never touched. Single source: the two zsh files carry @mediaLane@
-  # placeholders substituted below (was a three-site literal kept in sync
-  # by comment only — audit 2026-11-18).
+  # Staging lane for the media pipeline: the ONLY directory the pipeline
+  # targets — aria downloads into it (-d) and mnamer-tools scans it
+  # (paths.downloads retarget); unrarall runs wherever the user cd-ed.
+  # The downloads top level stays a manual parking zone — stray files and
+  # old archives there are never touched (except links.txt, which aria
+  # consumes as an inbox). Single source: zsh-functions.zsh carries the
+  # @mediaLane@ placeholders substituted below (was a three-site literal
+  # kept in sync by comment only — audit 2026-11-18).
   mediaLane = "/mnt/storage/downloads/incoming";
 
   zshFunctionsRaw = builtins.readFile ./zsh-functions.zsh;
-  mediaImportRaw = builtins.readFile ./media-import.zsh;
   substLane = lib.replaceStrings [ "@mediaLane@" ] [ mediaLane ];
-  zshFunctions = pkgs.writeText "zsh-functions" (substLane zshFunctionsRaw);
-  mediaImportZsh = pkgs.writeText "media-import" (substLane mediaImportRaw);
-
-  # The bash wrapper exists so writeShellApplication does the packaging
-  # (shellcheck, PATH); the real logic is the zsh file, escaping-free.
-  # mnamer-tools and ntfy-send resolve via ambient PATH (both are
-  # systemPackages on this host); findutils/coreutils come from
-  # runtimeInputs below.
-  mediaImport = pkgs.writeShellApplication {
-    name = "media-import";
-    runtimeInputs = with pkgs; [
-      zsh
-      unrar
-      aria2
-      findutils
-      coreutils
-    ];
-    text = ''exec env ZSH_FUNCTIONS=${zshFunctions} ${pkgs.zsh}/bin/zsh ${mediaImportZsh} "$@"'';
-  };
 in
 {
   imports = [
@@ -147,9 +129,10 @@ in
       enable = true;
 
       # Source dir retargeted to the staging lane (2026-11-17): the media
-      # pipeline (media-import orchestrator, aria, unrarall) works one level
-      # below the downloads top level, so stray files and old archives there
-      # never reach mnamer. Movies/shows formats keep the module defaults.
+      # pipeline (aria downloads into it, mnamer-tools overview scans it)
+      # works one level below the downloads top level, so stray files and
+      # old archives there never reach mnamer. Movies/shows formats keep
+      # the module defaults.
       paths.downloads = mediaLane;
 
       extraIgnore = [ ".*\\bnfo\\b.*" ];
@@ -157,18 +140,17 @@ in
       extraSettings = {
         hits = 8;
       };
-
-      extraCliArgs = [ "--no-style" ];
     };
   };
 
-  # Media workflow shell helpers (aria, unrarall), harvested verbatim
-  # 2026-11-17 from the former imperative ~/.zshrc — pipeline: aria →
-  # unrarall → mnamer-tools import, all run from /mnt/storage/downloads.
-  # readFile keeps the zsh extended globs (e.g. *.part0##<->.rar) free of
-  # Nix ''${-escaping. The file also carries a precmd mouse-mode reset
-  # guarding against TUIs dying hard over SSH and leaving the pane stuck
-  # in SGR mouse reporting.
+  # Media pipeline shell helpers (aria, unrarall) — aria downloads the
+  # links.txt inbox into the lane detached (one ntfy per finished batch),
+  # unrarall extracts/verifies/deletes archive sets in the cwd, then
+  # mnamer-tools overview / kinder-overview sort the lane into the
+  # libraries. readFile keeps the zsh extended globs (e.g.
+  # *.part0##<->.rar) free of Nix ''${-escaping. The file also carries a
+  # precmd mouse-mode reset guarding against TUIs dying hard over SSH and
+  # leaving the pane stuck in SGR mouse reporting.
   programs.zsh.interactiveShellInit = substLane zshFunctionsRaw;
 
   # Tone mapping (HDR→SDR) runs INSIDE the Jellyfin container, which gets
@@ -190,7 +172,6 @@ in
   environment.enableAllTerminfo = true;
 
   environment.systemPackages = [
-    mediaImport
     pkgs.mergerfs
     pkgs.xfsprogs
     pkgs.nvme-cli

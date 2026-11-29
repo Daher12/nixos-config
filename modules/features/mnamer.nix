@@ -20,7 +20,6 @@ let
     replaceBefore
     replaceAfter
     extraSettings
-    extraCliArgs
     ;
 
   inherit (cfg.paths)
@@ -117,12 +116,13 @@ let
     laneIgnore = [ ];
   };
 
-  # Guess-preview configs: identical to the lane configs except
-  # no_guess=false, so mnamer's batch fallback (filename-parsed metadata
-  # when a lookup returns zero hits) is active. The wrapper exposes these
-  # ONLY behind --test verbs — guessing moves are what created the junk
-  # library entries, so they stay preview-only: see what the guess would
-  # name a file, never let it move one.
+  # Guess configs: identical to the lane configs except no_guess=false, so
+  # mnamer's batch fallback (filename-parsed metadata when a lookup returns
+  # zero hits) is active. They drive the overview's ALWAYS-ON guess pass:
+  # the table shows what a guess would name each no-hit file, and a file
+  # moves under a guessed name ONLY when its fix card is answered `g` —
+  # unattended guessing is what created the junk library entries, so it
+  # stays behind an explicit answer.
   guessSettingsFile = mkSettings {
     movieDirectory = movies;
     episodeDirectory = shows;
@@ -146,29 +146,9 @@ let
   # mnamer 2.6.0 — see the script's header comment.
   reviewScript = pkgs.writeText "mnamer-review.py" (builtins.readFile ./mnamer-review.py);
 
-  commonArgs = [
-    "--config-path"
-    settingsFile
-  ]
-  ++ extraCliArgs;
-
-  kinderArgs = [
-    "--config-path"
-    kinderSettingsFile
-  ]
-  ++ extraCliArgs;
-
-  guessArgs = [
-    "--config-path"
-    guessSettingsFile
-  ]
-  ++ extraCliArgs;
-
-  kinderGuessArgs = [
-    "--config-path"
-    kinderGuessSettingsFile
-  ]
-  ++ extraCliArgs;
+  # Lane descriptors for mnamer-review.py: NAME:DIR:CONFIG:EPISODE_API:GUESS_CONFIG
+  mainLane = "main:${downloads}:${settingsFile}:${cfg.episodeApi}:${guessSettingsFile}";
+  kinderLane = "kinder:${downloads}/kinder:${kinderSettingsFile}:${cfg.kinderEpisodeApi}:${kinderGuessSettingsFile}";
 
   mnamerTools = pkgs.writeShellApplication {
     name = "mnamer-tools";
@@ -180,171 +160,53 @@ let
     text = ''
             set -euo pipefail
 
-            downloads=${lib.escapeShellArg downloads}
-
-            run() {
-              exec ${lib.getExe resolvedPackage} ${lib.escapeShellArgs commonArgs} "$@"
-            }
-
-            runKinder() {
-              exec ${lib.getExe resolvedPackage} ${lib.escapeShellArgs kinderArgs} "$@"
-            }
-
-            # Preview-only (always --test): guess configs, see mkSettings.
-            runGuess() {
-              exec ${lib.getExe resolvedPackage} ${lib.escapeShellArgs guessArgs} "$@"
-            }
-
-            runKinderGuess() {
-              exec ${lib.getExe resolvedPackage} ${lib.escapeShellArgs kinderGuessArgs} "$@"
-            }
+            # The three interactive verbs ride the review script; the only
+            # difference is the lane set + mode. mnamer itself stays on PATH
+            # as the raw escape hatch (--id-* directives, one file per run).
+            rev=(python3 ${reviewScript} --mnamer ${lib.getExe resolvedPackage})
 
             case "''${1-}" in
-              import-test)
+              overview)
                 shift
-                run --test "$downloads" "$@"
+                exec "''${rev[@]}" --lane ${lib.escapeShellArg mainLane} "$@"
                 ;;
 
-              import-overview)
+              kinder-overview)
                 shift
-                exec python3 ${reviewScript} --mode import \
-                  --mnamer ${lib.getExe resolvedPackage} \
-                  --lane "main:${downloads}:${settingsFile}:${cfg.episodeApi}:${guessSettingsFile}" \
-                  "$@"
-                ;;
-
-              kinder-import-overview)
-                shift
-                exec python3 ${reviewScript} --mode import \
-                  --mnamer ${lib.getExe resolvedPackage} \
-                  --lane "kinder:${downloads}/kinder:${kinderSettingsFile}:${cfg.kinderEpisodeApi}:${kinderGuessSettingsFile}" \
-                  "$@"
-                ;;
-
-              import-guess-test)
-                shift
-                runGuess --test "$downloads" "$@"
-                ;;
-
-              kinder-import-guess-test)
-                shift
-                runKinderGuess --test "$downloads/kinder" "$@"
-                ;;
-
-              movies-test)
-                shift
-                run --test --media movie "$downloads" "$@"
-                ;;
-
-              shows-test)
-                shift
-                run --test --media episode "$downloads" "$@"
-                ;;
-
-              import)
-                shift
-                run "$downloads" "$@"
-                ;;
-
-              kinder-import-test)
-                shift
-                runKinder --test "$downloads/kinder" "$@"
-                ;;
-
-              kinder-import)
-                shift
-                runKinder "$downloads/kinder" "$@"
-                ;;
-
-              kinder-source)
-                printf '%s\n' "$downloads/kinder"
-                ;;
-
-              kinder-path)
-                printf '%s\n' ${lib.escapeShellArg kinderSettingsFile}
-                ;;
-
-              kinder-dump)
-                exec cat ${lib.escapeShellArg kinderSettingsFile}
+                exec "''${rev[@]}" --lane ${lib.escapeShellArg kinderLane} "$@"
                 ;;
 
               review)
                 shift
-                exec python3 ${reviewScript} \
-                  --mnamer ${lib.getExe resolvedPackage} \
-                  --lane "main:${downloads}:${settingsFile}:${cfg.episodeApi}:${guessSettingsFile}" \
-                  --lane "kinder:${downloads}/kinder:${kinderSettingsFile}:${cfg.kinderEpisodeApi}:${kinderGuessSettingsFile}" \
+                exec "''${rev[@]}" --mode review \
+                  --lane ${lib.escapeShellArg mainLane} \
+                  --lane ${lib.escapeShellArg kinderLane} \
                   "$@"
-                ;;
-
-              raw)
-                shift
-                run "$@"
-                ;;
-
-              kinder-raw)
-                shift
-                runKinder "$@"
-                ;;
-
-              source)
-                printf '%s\n' "$downloads"
-                ;;
-
-              path)
-                printf '%s\n' ${lib.escapeShellArg settingsFile}
-                ;;
-
-              dump)
-                exec cat ${lib.escapeShellArg settingsFile}
                 ;;
 
               *)
                 cat <<'EOF'
       Usage:
-        mnamer-tools <verb> [extra mnamer args...]
+        mnamer-tools overview         # main lane
+        mnamer-tools kinder-overview  # kinder sub-lane
+        mnamer-tools review           # both lanes: only your picks move
 
-        Import verbs are safe by default (no_guess=true in both generated
-        configs): files without a metadata hit are skipped in place, never
-        renamed from parsed filenames. The old *-safe verbs were removed —
-        safety is no longer a variant.
+      Table of the lane, then ONE FIX card per file that needs a decision
+      (mnamer's match looks suspicious, no provider hit with a filename
+      guess, no hit at all): researched top-3 matches, g = the filename
+      guess, i = a typed id, k = keep mnamer's match, Enter = leave in the
+      lane, q = leave the rest. Every pick is --test-previewed before it
+      counts. ONE y/N imports the confirmed rows + your picks; review
+      never imports confirmed rows — only your picks move. Guesses move a
+      file only when its card is answered g. The raw escape hatch is the
+      bare mnamer binary (--id-* directives, one file per invocation).
 
-        The *-guess-test verbs are DRY-ONLY previews with guessing enabled
-        (no_guess=false config): they show what mnamer's filename-guess
-        fallback would name unmatched files. There is deliberately no
-        moving variant.
-
-        mnamer-tools import-test
-        mnamer-tools import-overview [--guess] [--ascii] [--no-prompt]
-        mnamer-tools kinder-import-overview [--guess] [--ascii] [--no-prompt]
-        mnamer-tools import-guess-test
-        mnamer-tools kinder-import-guess-test
-        mnamer-tools review [--no-suggest] [--ascii]  # table + suggestions + picks (1-3/g/i/s)
-        mnamer-tools movies-test
-        mnamer-tools shows-test
-        mnamer-tools import
-        mnamer-tools kinder-import-test
-        mnamer-tools kinder-import
-        mnamer-tools kinder-source
-        mnamer-tools raw ...
-        mnamer-tools kinder-raw ...   # kinder lane: same, kinder config
-        mnamer-tools source
-        mnamer-tools path
-        mnamer-tools dump
-        mnamer-tools kinder-path
-        mnamer-tools kinder-dump
-
-        Wrong-match handling (import-overview): matched rows are screened
-        for suspicious assignments (numeric-only titles, low title
-        similarity, year mismatch) and offered as per-file fix cards —
-        top-3 researched matches each, answered 1-n = use match,
-        k = keep mnamer's, i = type an id, Enter = leave in lane; then
-        ONE y/N imports everything accepted. --no-prompt skips cards and
-        question (table + would-import summary, nothing moves; exit 3 =
-        declined at the final prompt, exit 1 = mnamer failure). Plain
-        import/import-test do NOT screen matches. Escape hatch outside
-        the cards: raw / kinder-raw with --id-* directives, ONE file per
-        invocation.
+        --no-prompt   overview only: table + would-import summary, move
+                      nothing, ask nothing
+        --no-suggest  review only: table only, no provider searches
+        --ascii       pure-ASCII glyphs
+      Exit: 0 ran or nothing to do · 3 declined at the prompt · 1 mnamer
+            failure · 130 interrupted
       EOF
                 exit 1
                 ;;
@@ -402,7 +264,7 @@ in
     # filename-parsed metadata when a lookup returns zero hits — with
     # no_guess=false that moved unmatched files into the libraries under
     # guessed names (the junk-folder incident). true skips them in place
-    # instead; media-import reports them as leftovers for hand-sorting.
+    # instead; the overview lists them for fix cards.
     noGuess = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -559,12 +421,6 @@ in
       type = lib.types.attrsOf lib.types.anything;
       default = { };
       description = "Extra raw mnamer JSON settings merged into the generated config.";
-    };
-
-    extraCliArgs = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      default = [ ];
-      description = "Additional CLI arguments passed by wrapper commands.";
     };
   };
 

@@ -1,5 +1,6 @@
 {
   config,
+  mainUser,
   pkgs,
   lib,
   ...
@@ -27,12 +28,20 @@ let
   ntfySend = pkgs.writeShellScriptBin "ntfy-send" ''
     set -euo pipefail
 
-    if [ ! -f "${config.sops.secrets.${secretName}.path}" ]; then
-      ${pkgs.util-linux}/bin/logger -t ntfy-send "Warning: Secret ${secretName} not found. Skipping notification."
+    # First READABLE rendering wins: user-run pushes (aria's batch note)
+    # can only read the user-owned copy, root-run services prefer theirs.
+    SECRET_PATH=""
+    for p in "${config.sops.secrets."ntfy_topic_user".path}" "${
+      config.sops.secrets.${secretName}.path
+    }"; do
+      if [ -r "$p" ]; then SECRET_PATH="$p"; break; fi
+    done
+    if [ -z "$SECRET_PATH" ]; then
+      ${pkgs.util-linux}/bin/logger -t ntfy-send "Warning: Secret ${secretName} not found or unreadable. Skipping notification."
       exit 0
     fi
 
-    NTFY_TOPIC=$(tr -d '\n' < "${config.sops.secrets.${secretName}.path}")
+    NTFY_TOPIC=$(tr -d '\n' < "$SECRET_PATH")
     PRIORITY="''${1:-default}"
     TAGS="''${2:-}"
     TITLE="''${3:-Notification}"
@@ -59,6 +68,17 @@ in
     group = "root";
     mode = "0400";
     restartUnits = [ "ntfy-boot.service" ];
+  };
+
+  # Second rendering of the same topic key, readable by the login user:
+  # pushes sent from interactive sessions (aria's batch-finished note) run
+  # as that user, which cannot read the root-owned 0400 copy — before this
+  # entry every user-run push silently failed (ntfy-send logged its skip).
+  sops.secrets."ntfy_topic_user" = {
+    key = "ntfy_topic";
+    owner = mainUser;
+    group = config.users.users.${mainUser}.group;
+    mode = "0400";
   };
 
   environment.systemPackages = [ ntfySend ];
