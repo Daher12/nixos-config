@@ -29,38 +29,45 @@
   # automated path only fires after a 2h battery suspend anyway. Full
   # campaign post-mortem in REPO_OVERVIEW Known Gotchas.
   #
-  # How this hook works:
-  #   pre suspend   on battery: remember a deadline in /run and arm
-  #                 every RTC wakealarm (0 first, then the epoch — the
-  #                 standard dance; arming all rtcN because the
-  #                 ACPI-bound one isn't identifiable). A still-valid
+  # How this hook works (single-deadline policy since 2026-11-29; the
+  # 2026-10-19 open-lid two-window variant — window 1 re-suspend, window
+  # 2 hibernate — is retired):
+  #   pre suspend   on battery (lid close OR idle/lock_and_suspend — both
+  #                 plain "suspend"): remember the hibernate deadline in
+  #                 /run and arm every RTC wakealarm (0 first, then the
+  #                 epoch — the standard dance; arming all rtcN because
+  #                 the ACPI-bound one isn't identifiable). A still-valid
   #                 deadline from a previous cycle is kept
   #                 (spurious-wake path, see post suspend). On AC: no
-  #                 timer.
+  #                 hibernate timer; instead arm the AC-loss guard
+  #                 (AC_GUARD below).
   #   post suspend  woke >60s before deadline + lid open or AC →
   #                 manual wake, clear alarm and deadline. Woke >60s
   #                 early with lid closed on battery → spurious wake
   #                 (USB/BT etc.): clear only the alarm, KEEP the
   #                 deadline so the wake time doesn't slide +2h per
   #                 wake; logind's holdoff re-suspends and pre-suspend
-  #                 re-arms the alarm. Within the window + lid still
-  #                 closed + still on battery → hibernate if
-  #                 HIBERNATE_ENABLED (deferred 3s via a transient
-  #                 unit — `systemctl hibernate` from inside this hook
-  #                 is always refused by logind, and going through it
-  #                 3s later re-arms delayed_action + the lid holdoff
-  #                 for the whole write), else disarm and let logind
-  #                 re-suspend into a fresh window. Within the window
-  #                 + lid open + battery (the idle-suspend case,
-  #                 2026-10-19): the first elapsed window re-suspends
-  #                 15s out via the recheck transient unit — the
-  #                 machine is awake ~15s per cycle instead of the old
-  #                 "stay awake until hypridle re-suspends" — and the
-  #                 SECOND consecutive elapsed window hibernates, so
-  #                 an idle suspend left >2×DELAY unattended still
-  #                 reaches disk. Manual wake, AC, a completed cycle
-  #                 or a reboot resets the window counter. On AC →
-  #                 clear, stay awake.
+  #                 re-arms the alarm. Deadline reached on battery →
+  #                 hibernate whatever the lid says, deferred 3s through
+  #                 the hook's own `hibernate` entry point (which
+  #                 re-checks AC at fire time). Deadline reached on AC →
+  #                 clear, stay awake (checked BEFORE any lid logic —
+  #                 this script must never hibernate or re-suspend on
+  #                 AC). AC-guard fired: still on AC → re-arm the next
+  #                 check-in and re-suspend (~15s awake per check-in);
+  #                 on battery → the power died during sleep: hibernate
+  #                 immediately at/below LOW_BAT, else open a normal 2h
+  #                 window via the recheck transient unit. Manual wake, a
+  #                 completed cycle or a reboot clears all state.
+  #   hibernate     entry point of the 3s-deferred hibernate
+  #                 (schedule_hibernate below; $1=hibernate, no
+  #                 SYSTEMD_SLEEP_ACTION). Between the post:suspend
+  #                 decision and this fire the machine is fully awake,
+  #                 so the AC gate gets a second look here — the one
+  #                 race the post:suspend checks cannot close. The
+  #                 DECISION_FILE marker keeps hook-external callers out
+  #                 (a manual `systemctl hibernate` never enters this
+  #                 script, so there is nobody to second-guess).
   #   pre hibernate stamp uptime+epoch for abort detection, then swap
   #                 zram out to the disk swapfile so those pages are
   #                 neither in the image nor competing for free RAM
@@ -86,13 +93,20 @@
   #                 state either way.
   #
   # The 2h timer is deliberately long — a full cycle costs ≈1% battery
-  # (measured 2026-09-07: 11h powered off, 35%→34%), so there is no reason
-  # to shorten it.
+  # (measured 2026-09-07: 11h powered off, 35%→34%) — and it is not a
+  # magic number: hibernating pays once the remaining absence exceeds
+  # cycle_cost / (sleep_drain − hibernated_drain) ≈ 1% / (0.5%/h −
+  # 0.1%/h) ≈ 2.5h past the deadline. Of the 49 timed suspends in the
+  # journal (2026-11-08..29), 53% returned within 2h (37% within
+  # 30min) and the rest stayed away a median of ~11h — at 2h the
+  # machine is almost certainly in for a long stay, so a longer
+  # deadline only adds sleep drain (3h would have skipped 1 of the 23
+  # hibernates and cost ~0.4% extra on each of the other 22).
   #
   # NixOS pitfall: system-sleep hooks run with a minimal PATH — `grep`
   # was missing while `swapon` happened to resolve (journal 2026-09-05),
   # so the PATH is set explicitly. SYSTEMD_SLEEP_ACTION (not $2) is the
-  # action discriminator. Applies to lid AND GNOME idle suspends, both of
+  # action discriminator. Applies to lid AND idle suspends, both of
   # which are plain "suspend" on battery.
   environment.etc."systemd/system-sleep/yoga-s2h".source = pkgs.writeShellScript "yoga-s2h" ''
     export PATH="${
@@ -107,8 +121,20 @@
     DEADLINE_FILE=/run/yoga-s2h-deadline
     HIBSTATE_FILE=/run/yoga-s2h-hibstate
     DECISION_FILE=/run/yoga-s2h-decision
-    OPENLID_FILE=/run/yoga-s2h-openlid
-    DELAY=7200 # suspend phase before hibernate (seconds)
+    GUARD_FILE=/run/yoga-s2h-acguard
+    DELAY=7200 # suspend phase before hibernate (seconds; math in the header)
+    # AC-loss guard: a suspend that starts on AC arms no hibernate timer —
+    # and NOTHING wakes the machine when the power goes away mid-sleep
+    # (neither AC nor battery is a wake source in /proc/acpi/wakeup on
+    # this firmware; observed 2026-11-27/28). Left alone it s2idles
+    # (~0.25-0.5%/h) until the battery is empty and the session dies with
+    # it. The guard arms an RTC check-in every AC_GUARD while sleeping on
+    # AC: still on AC → back to sleep (~15s awake per check-in; the
+    # lockscreen may flash); on battery → immediate hibernate at/below
+    # LOW_BAT, else a normal 2h window. 12h covers every unplug above
+    # ~6% charge at sleep time; 8-12h both safe, 12h = fewest wakes.
+    AC_GUARD=43200
+    LOW_BAT=25 # guard fired on battery: hibernate at/below this capacity (%)
     # HIBERNATE_ENABLED gates the automated deadline hibernate (the 2h
     # window armed in pre:suspend). Re-armed 2026-10-18: two verified
     # real cycles on 7.2.9-zen1 (2026-10-17 13:49 off ≈50s, 2026-10-18
@@ -120,14 +146,6 @@
     # only after a 2h battery suspend, so re-arming commits nothing
     # until then. Flip to 0 to re-park.
     HIBERNATE_ENABLED=1
-    # Open-lid (idle-suspend) deadline policy (2026-10-19): window 1
-    # re-suspends 15s out (see recheck:), window MAX_OPENLID hibernates.
-    # The counter in OPENLID_FILE counts CONSECUTIVE elapsed windows —
-    # cleared on manual wake, AC suspend, a completed hibernate and
-    # reboot (tmpfs) — so a briefly-away machine stays in cheap s2idle
-    # and only an idle suspend left unattended for >MAX_OPENLID×DELAY
-    # pays for a full hibernate.
-    MAX_OPENLID=2
     # ABORT DETECTION (rewritten 2026-10-18 after a proven false
     # positive): this kernel INJECTS the hibernation off-time into
     # CLOCK_BOOTTIME (/proc/uptime) at resume — verified live: both real
@@ -193,6 +211,65 @@
       clear_alarms
       rm -f "$DEADLINE_FILE"
     }
+    # Battery capacity (%) of the first battery-class supply. 100 when
+    # unreadable — "not low" is the safe default: a read failure must
+    # never TRIGGER a hibernate.
+    battery_capacity() {
+      for d in /sys/class/power_supply/*; do
+        [ "$(cat "$d/type" 2>/dev/null)" = "Battery" ] || continue
+        c=$(cat "$d/capacity" 2>/dev/null)
+        [ -n "$c" ] && {
+          echo "$c"
+          return
+        }
+      done
+      echo 100
+    }
+    # Raw readings for the decision log: verdict lines record WHAT was
+    # read, so a wrong decision is diagnosable from one journal line
+    # instead of a journal-binary scan plus upower history (the
+    # 2026-11-29 "hibernated on power" report needed exactly that).
+    power_state() {
+      ac="?"
+      for f in /sys/class/power_supply/*/online; do
+        [ -r "$f" ] || continue
+        ac=$(cat "$f" 2>/dev/null)
+        [ -n "$ac" ] || ac="?"
+        break
+      done
+      bat="?"
+      for d in /sys/class/power_supply/*; do
+        [ "$(cat "$d/type" 2>/dev/null)" = "Battery" ] || continue
+        bat="$(cat "$d/status" 2>/dev/null || echo "?")/$(cat "$d/capacity" 2>/dev/null || echo "?")%"
+        break
+      done
+      if lid_open; then lid=open; else lid=closed; fi
+      echo "[ac=$ac bat=$bat lid=$lid]"
+    }
+    # Wakeup IRQ of the last resume (post:suspend only): 9 = ACPI SCI
+    # (RTC/lid/power button); anything else points at a device (USB etc.).
+    wakeup_irq() { cat /sys/power/pm_wakeup_irq 2>/dev/null || echo "?"; }
+    # Next AC-guard check-in: state file + RTC alarm. Leaves the epoch in
+    # guard_deadline for the caller's log line — not stdout, because
+    # arm_rtcs may log a warning there and a $(…) capture would fold it
+    # into the timestamp.
+    arm_guard() {
+      guard_deadline=$(( $(date +%s) + AC_GUARD ))
+      echo "$guard_deadline" > "$GUARD_FILE"
+      arm_rtcs "$guard_deadline"
+    }
+    # Deferred hibernate: post:suspend schedules this 3s out (logind
+    # refuses in-hook sleep requests); the `hibernate:*` entry below
+    # re-checks AC at fire time.
+    schedule_hibernate() {
+      echo hibernate > "$DECISION_FILE"
+      if systemd-run --collect --unit=yoga-s2h-hibernate --on-active=3s -- /etc/systemd/system-sleep/yoga-s2h hibernate; then
+        log "hibernate deferred 3s via transient unit (logind refuses in-hook requests)"
+      else
+        rm -f "$DECISION_FILE"
+        log "WARNING: failed to schedule hibernate"
+      fi
+    }
     # Post-mortem of the usb 3-3 (AX210 BT) hunt, kept so nobody retries
     # it: the "usb 3-3: WARN: invalid context state" abort could NOT be
     # fixed at the USB level — tried (2026-09-07/08): bound+active,
@@ -216,57 +293,83 @@
         # "recheck)" pattern never matched and the abort response was
         # silently skipped (fixed 2026-09-09). "recheck:*" also covers a
         # hypothetical in-hook re-entry with an action set.
-        # Deferred from post:suspend (open-lid window 1) and
-        # post:hibernate (abort response) via systemd-run (logind
-        # refuses in-hook sleep/reboot requests). Acts on the decision
-        # recorded there, re-checked against fresh lid/AC state at
-        # fire time.
+        # Deferred from post:suspend (AC-guard check-ins and AC-loss
+        # re-suspends) and post:hibernate (abort response) via
+        # systemd-run (logind refuses in-hook sleep/reboot requests).
+        # Acts on the decision recorded there, re-checked against fresh
+        # lid/AC state at fire time.
         [ -r "$DECISION_FILE" ] || exit 0
         decision=$(cat "$DECISION_FILE")
+        # A hibernate marker belongs to the 3s deferred-hibernate timer,
+        # not to this path — leave it for the `hibernate:` entry point.
+        [ "$decision" != "hibernate" ] || exit 0
         rm -f "$DECISION_FILE"
-        if [ "$decision" = "openlid-resuspend" ]; then
-          # Open-lid window 1 re-suspend: lid open is the EXPECTED
-          # state here (checked before the post-abort guard, which
-          # would drop the decision), so only AC cancels — plugging
-          # in mid-window means no hibernate is needed. The fresh
-          # suspend arms window 2 via pre:suspend. AC also ends the
-          # episode: clear the window counter, same as every other
-          # AC/manual-wake exit, so the next battery episode starts
-          # at window 1 again.
-          if on_ac; then
-            rm -f "$OPENLID_FILE"
-            log "open-lid recheck: on AC, staying awake (window cycle dropped)"
-          else
-            log "open-lid recheck: re-suspending (next deadline hibernates)"
-            systemctl suspend
-          fi
+        if [ "$decision" = "ac-guard" ]; then
+          # AC-guard follow-up: post:suspend already evaluated power and
+          # (re-)armed the guard or the hibernate window where needed —
+          # this only executes the re-suspend 15s out; pre:suspend
+          # decides fresh at suspend time. Unconditional on purpose: an
+          # AC sleep is nearly always an idle suspend with the lid OPEN,
+          # so lid state cannot mean "user here" (an early wake can, and
+          # post:suspend handled that before recording this decision).
+          log "ac-guard recheck: re-suspending $(power_state)"
+          systemctl suspend
         elif lid_open; then
-          log "post-abort recheck: lid is open, staying awake ($decision dropped)"
+          log "post-abort recheck: lid is open, staying awake ($decision dropped) $(power_state)"
         elif on_ac; then
-          log "post-abort recheck: on AC, staying awake ($decision dropped)"
+          log "post-abort recheck: on AC, staying awake ($decision dropped) $(power_state)"
         elif [ "$decision" = "reboot" ]; then
           log "rebooting after deep-aborted hibernate (amdgpu was suspended+unwound)"
           systemctl reboot
         else
-          log "re-suspending after aborted hibernate (hibernate retry in 2h)"
+          log "re-suspending after aborted hibernate (hibernate retry in 2h) $(power_state)"
           systemctl suspend
         fi
         ;;
+      hibernate:*)
+        # Entry point of the deferred hibernate (schedule_hibernate;
+        # $1=hibernate, no SYSTEMD_SLEEP_ACTION → case word
+        # "hibernate:"). Between the post:suspend decision and this fire
+        # the machine is fully awake, so the AC gate gets a second look
+        # here — the one race the post:suspend checks cannot close (AC
+        # plugged in the 3s gap, or an AC reading still settling right
+        # after the RTC wake). The DECISION_FILE marker keeps callers
+        # outside this hook out: a manual `systemctl hibernate` never
+        # enters this script, so an unmarked invocation is unexpected
+        # and ignored loudly.
+        if [ ! -r "$DECISION_FILE" ] || [ "$(cat "$DECISION_FILE" 2>/dev/null)" != "hibernate" ]; then
+          log "deferred hibernate without hook marker - ignoring"
+          exit 0
+        fi
+        rm -f "$DECISION_FILE"
+        if on_ac; then
+          log "deferred hibernate: on AC at fire time - cancelled $(power_state)"
+          exit 0
+        fi
+        log "deferred hibernate: executing $(power_state)"
+        exec systemctl hibernate
+        ;;
       pre:suspend)
         if on_ac; then
+          # No hibernate deadline on AC — but arm the AC-loss guard
+          # (AC_GUARD above): unplugging mid-sleep wakes nothing on this
+          # firmware, so the guard is the only thing standing between an
+          # AC sleep and a dead battery.
           disarm
-          rm -f "$OPENLID_FILE"
-          log "suspend on AC: no hibernate timer"
+          rm -f "$GUARD_FILE"
+          arm_guard
+          log "suspend on AC: no hibernate timer, AC check at $(date -d @"$guard_deadline" 2>/dev/null || echo "$guard_deadline") $(power_state)"
         elif [ "$HIBERNATE_ENABLED" != "1" ]; then
           # Hibernate parked → no RTC timer either: waking every 2h
           # just to re-suspend would cost ~0.4% battery per cycle for
           # nothing. A plain unbounded s2idle is the whole policy
           # while parked (~0.25-0.5%/h).
           disarm
-          rm -f "$OPENLID_FILE"
-          log "suspend on battery: hibernate parked, no RTC timer"
+          rm -f "$GUARD_FILE"
+          log "suspend on battery: hibernate parked, no RTC timer $(power_state)"
         else
           now=$(date +%s)
+          rm -f "$GUARD_FILE"
           deadline=""
           if [ -r "$DEADLINE_FILE" ]; then
             pending=$(cat "$DEADLINE_FILE")
@@ -276,7 +379,7 @@
             # spurious wake.
             if [ "$pending" -gt "$now" ] 2>/dev/null && ! lid_open; then
               deadline=$pending
-              log "keeping pending hibernate deadline (spurious-wake path)"
+              log "keeping pending hibernate deadline (spurious-wake path) $(power_state)"
             fi
           fi
           if [ -z "$deadline" ]; then
@@ -284,19 +387,64 @@
           fi
           echo "$deadline" > "$DEADLINE_FILE"
           arm_rtcs "$deadline"
-          log "suspend on battery: hibernate at $(date -d @"$deadline" 2>/dev/null || echo "$deadline")"
+          log "suspend on battery: hibernate at $(date -d @"$deadline" 2>/dev/null || echo "$deadline") $(power_state)"
         fi
         ;;
       post:suspend)
+        now=$(date +%s)
+        # --- AC-loss guard (checked BEFORE the deadline logic;
+        # pre:suspend arms exactly one of the two state files) ---
+        if [ -r "$GUARD_FILE" ] && [ ! -r "$DEADLINE_FILE" ]; then
+          guard=$(cat "$GUARD_FILE")
+          g_remaining=$(( guard - now ))
+          rm -f "$GUARD_FILE"
+          clear_alarms
+          if [ "$g_remaining" -gt "$TOLERANCE" ] && { on_ac || lid_open; }; then
+            # Woke well before the check-in and either still on AC or the
+            # lid is open: the user (same rule as the battery deadline's
+            # manual wake — an open-lid wake cannot be told apart from a
+            # spurious one). Guard duty over; Noctalia re-suspends on
+            # idle and pre:suspend arms fresh state then.
+            log "manual wake ''${g_remaining}s before AC check: guard cleared $(power_state) irq=$(wakeup_irq)"
+            exit 0
+          fi
+          if on_ac; then
+            # Check-in reached, still on AC: book the next one and go
+            # back to sleep — awake ~15s per check-in.
+            arm_guard
+            echo ac-guard > "$DECISION_FILE"
+            log "AC check reached, still on AC: next check at $(date -d @"$guard_deadline" 2>/dev/null || echo "$guard_deadline"), re-suspending $(power_state) irq=$(wakeup_irq)"
+            if ! systemd-run --collect --unit=yoga-s2h-recheck --on-active=15s -- /etc/systemd/system-sleep/yoga-s2h recheck; then
+              log "WARNING: failed to schedule re-suspend"
+            fi
+            exit 0
+          fi
+          # On battery with a guard file: AC was lost during sleep. A
+          # timer wake — or a closed-lid early wake, i.e. a spurious one —
+          # switches to the battery policy right away (an open-lid early
+          # wake was the user and never gets here).
+          bat_cap=$(battery_capacity)
+          if [ "$HIBERNATE_ENABLED" = "1" ] && [ "$bat_cap" -le "$LOW_BAT" ] 2>/dev/null; then
+            disarm
+            log "AC lost during sleep, battery at ''$bat_cap% (<= $LOW_BAT): hibernating $(power_state) irq=$(wakeup_irq)"
+            schedule_hibernate
+            exit 0
+          fi
+          echo ac-guard > "$DECISION_FILE"
+          log "AC lost during sleep, battery at ''$bat_cap%: opening a normal hibernate window $(power_state) irq=$(wakeup_irq)"
+          if ! systemd-run --collect --unit=yoga-s2h-recheck --on-active=15s -- /etc/systemd/system-sleep/yoga-s2h recheck; then
+            log "WARNING: failed to schedule re-suspend"
+          fi
+          exit 0
+        fi
         [ -r "$DEADLINE_FILE" ] || exit 0
         deadline=$(cat "$DEADLINE_FILE")
-        now=$(date +%s)
         remaining=$(( deadline - now ))
         if [ "$remaining" -gt "$TOLERANCE" ]; then
           if lid_open || on_ac; then
             disarm
-            rm -f "$OPENLID_FILE"
-            log "manual wake ''${remaining}s before deadline: timer cleared"
+            rm -f "$GUARD_FILE"
+            log "manual wake ''${remaining}s before deadline: timer cleared $(power_state) irq=$(wakeup_irq)"
           else
             # Lid still closed + still on battery + far from the
             # deadline = spurious wake (USB/BT device, etc.), not the
@@ -304,67 +452,34 @@
             # re-suspend re-arms it); KEEP the deadline file so the
             # hibernate time doesn't slide out by 2h per wake.
             clear_alarms
-            log "spurious wake ''${remaining}s before deadline: deadline kept, will re-suspend"
+            log "spurious wake ''${remaining}s before deadline: deadline kept, will re-suspend $(power_state) irq=$(wakeup_irq)"
           fi
         elif on_ac; then
-          # Checked BEFORE the lid-open branch: AC plugged mid-window
+          # Checked BEFORE the hibernate branch: AC plugged mid-window
           # (without waking the machine) must keep the machine awake
-          # whatever the lid says — the window logic below must never
-          # hibernate or re-suspend on AC.
+          # whatever the lid says — this script must never hibernate or
+          # re-suspend on AC.
           disarm
-          rm -f "$OPENLID_FILE"
-          log "timer reached but on AC: staying awake"
-        elif lid_open; then
-          # Idle-suspend deadline with the lid open (2026-10-19): the
-          # old behavior ("staying awake") left the machine up until
-          # the retired Hyprland stack's 2h idle timer (hypridle)
-          # fired — screen lit ~10min of it,
-          # ~0.5%/h on battery. Now: window 1 re-suspends 15s out via
-          # the recheck transient unit, window MAX_OPENLID hibernates
-          # through the same deferred unit as the lid-closed path. The
-          # counter counts elapsed windows INCLUDING this one, so the
-          # compare happens after the increment (an earlier
-          # compare-then-increment draft hibernated only at the third
-          # deadline — caught by the /tmp/s2h-harness simulation).
-          disarm
-          if [ "$HIBERNATE_ENABLED" != "1" ]; then
-            log "timer reached but lid is open: staying awake (hibernate parked)"
-          else
-            openlid_count=$(cat "$OPENLID_FILE" 2>/dev/null || echo 0)
-            openlid_count=$((openlid_count + 1))
-            if [ "$openlid_count" -ge "$MAX_OPENLID" ]; then
-              rm -f "$OPENLID_FILE"
-              log "lid open, window $openlid_count/$MAX_OPENLID elapsed: hibernating"
-              if systemd-run --collect --unit=yoga-s2h-hibernate --on-active=3s systemctl hibernate; then
-                log "hibernate deferred 3s via transient unit (logind refuses in-hook requests)"
-              else
-                log "WARNING: failed to schedule hibernate"
-              fi
-            else
-              echo "$openlid_count" > "$OPENLID_FILE"
-              log "lid open, window $openlid_count/$MAX_OPENLID elapsed: re-suspending in 15s"
-              echo openlid-resuspend > "$DECISION_FILE"
-              if ! systemd-run --collect --unit=yoga-s2h-recheck --on-active=15s -- /etc/systemd/system-sleep/yoga-s2h recheck; then
-                log "WARNING: failed to schedule re-suspend"
-              fi
-            fi
-          fi
+          rm -f "$GUARD_FILE"
+          log "timer reached but on AC: staying awake $(power_state) irq=$(wakeup_irq)"
         else
           disarm
+          rm -f "$GUARD_FILE"
           if [ "$HIBERNATE_ENABLED" = "1" ]; then
-            log "suspend deadline reached: hibernating"
-            if systemd-run --collect --unit=yoga-s2h-hibernate --on-active=3s systemctl hibernate; then
-              log "hibernate deferred 3s via transient unit (logind refuses in-hook requests)"
-            else
-              log "WARNING: failed to schedule hibernate"
-            fi
+            log "suspend deadline reached: hibernating $(power_state) irq=$(wakeup_irq)"
+            schedule_hibernate
+          elif lid_open; then
+            # Parked + open lid: logind's lid holdoff does not apply
+            # (the lid is open), so the machine simply stays awake until
+            # Noctalia's idle timer suspends it again.
+            log "suspend window elapsed (hibernate parked): staying awake until the next idle suspend $(power_state)"
           else
             # Hibernation parked (see HIBERNATE_ENABLED above): disarm
             # only — logind's lid holdoff re-suspends the closed lid and
             # pre:suspend opens a fresh 2h window. Costs ~30s awake per
             # 2h (~0.4% battery) while keeping the cycle observable in
             # the journal.
-            log "suspend window elapsed (hibernate parked): re-suspending"
+            log "suspend window elapsed (hibernate parked): re-suspending $(power_state)"
           fi
         fi
         ;;
@@ -500,9 +615,9 @@
           fi
         fi
         disarm
-        # A completed cycle (or abort) ends the open-lid episode; the
-        # next one starts fresh at window 1.
-        rm -f "$OPENLID_FILE"
+        # A completed cycle (or abort) clears leftover guard state too —
+        # the next AC sleep re-arms the guard in pre:suspend.
+        rm -f "$GUARD_FILE"
         ;;
     esac
     exit 0

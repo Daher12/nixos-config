@@ -6,6 +6,7 @@
 #
 #   * mount-namespace fakes for the inputs the hook reads:
 #       /sys/class/power_supply/ADP0/online   (on_ac)
+#       /sys/class/power_supply/BAT0/{status,capacity} (power_state/low-bat)
 #       /sys/class/rtc/rtc0/wakealarm         (arm/clear RTC)
 #       /proc/acpi/button/lid/LID0/state      (lid_open)
 #       /proc/uptime                          (now_uptime / guard math)
@@ -18,8 +19,9 @@
 #     stays real: the node runs real zram swap, so the pre:hibernate swap-out
 #     and the post:hibernate re-swap-on exercise the genuine code path.
 #
-# The scenarios below mirror the 2026-10-19 /tmp harness (59 asserts) that
-# validated the open-lid two-window policy before it shipped.
+# The scenario groups mirror the hook's policy generations: P/S/R/H/B were
+# the 2026-10-19 two-window set (S4/S5 and R1/R2 since reworked), G covers
+# the 2026-11-29 AC-loss guard, D the deferred-hibernate re-check entry.
 set -u
 
 HOOK=/etc/systemd/system-sleep/yoga-s2h
@@ -51,11 +53,15 @@ assert_no_call() { # desc regex
 }
 
 reset_state() {
-  rm -f /run/yoga-s2h-deadline /run/yoga-s2h-hibstate /run/yoga-s2h-decision /run/yoga-s2h-openlid
+  rm -f /run/yoga-s2h-deadline /run/yoga-s2h-hibstate /run/yoga-s2h-decision /run/yoga-s2h-acguard
   rm -rf "$M"; mkdir -p "$M"
   : > "$W/calls.log"
   : > "$W/hook.log"
   printf '0\n' > "$W/psu/ADP0/online"      # battery
+  printf 'Mains\n' > "$W/psu/ADP0/type"
+  printf 'Battery\n' > "$W/psu/BAT0/type"
+  printf 'discharging\n' > "$W/psu/BAT0/status"
+  printf '80\n' > "$W/psu/BAT0/capacity"
   printf 'state:   closed\n' > "$W/acpi/button/lid/LID0/state"
   printf '0\n' > "$W/rtc/rtc0/wakealarm"
   printf '10000.00 20000.00\n' > "$W/uptime"
@@ -63,9 +69,17 @@ reset_state() {
 
 # scenario knobs (call before run_hook)
 set_ac()      { printf '%s\n' "$1" > "$W/psu/ADP0/online"; }
+set_bat()     { printf '%s\n' "$1" > "$W/psu/BAT0/capacity"; }
 set_lid()     { printf 'state:   %s\n' "$1" > "$W/acpi/button/lid/LID0/state"; }
 set_uptime()  { printf '%s.00 %s.00\n' "$1" "$1" > "$W/uptime"; }
 set_deadline_rel() { date +%s | awk -v s="$1" '{ print $1 + s }' > /run/yoga-s2h-deadline; }
+set_guard_rel()    { date +%s | awk -v s="$1" '{ print $1 + s }' > /run/yoga-s2h-acguard; }
+# guard in ~AC_GUARD..AC_GUARD+20s of now (hook ran moments ago)
+guard_range_ok() {
+  g=$(cat /run/yoga-s2h-acguard 2>/dev/null || echo 0)
+  now=$(date +%s)
+  [ "$((g - now))" -ge 43190 ] && [ "$((g - now))" -le 43220 ]
+}
 
 run_hook() { # phase action  — runs the real /etc hook under the namespace
   unshare --mount --propagation private bash "$W/ns-run.sh" "$2" \
@@ -79,6 +93,10 @@ run_recheck() { # the transient unit path: $1=recheck, no SYSTEMD_SLEEP_ACTION
   unshare --mount --propagation private bash "$W/ns-run.sh" "" \
     "$HOOK" recheck > "$W/hook.log" 2>&1
 }
+run_deferred() { # the deferred hibernate path: $1=hibernate, no action
+  unshare --mount --propagation private bash "$W/ns-run.sh" "" \
+    "$HOOK" hibernate > "$W/hook.log" 2>&1
+}
 
 echo "== s2h harness: setup =="
 bash -n "$HOOK" && ok "hook passes bash -n" || bad "hook fails bash -n"
@@ -91,7 +109,7 @@ fi
 
 # --- one-time workspace: fake inputs, shims, namespace wrapper ------------
 rm -rf "$W"
-mkdir -p "$M" "$W/shims" "$W/psu/ADP0" "$W/rtc/rtc0" "$W/acpi/button/lid/LID0"
+mkdir -p "$M" "$W/shims" "$W/psu/ADP0" "$W/psu/BAT0" "$W/rtc/rtc0" "$W/acpi/button/lid/LID0"
 
 # systemctl shim: records every call; controlled verdicts for the two
 # probes the hook makes, and the swap-on side effect for the post:hibernate
@@ -180,10 +198,13 @@ reset_state
 set_ac 1
 run_hook pre suspend
 assert_absent "P1 AC suspend arms no deadline" /run/yoga-s2h-deadline
-assert_file_val "P1 AC suspend clears wakealarm" "$W/rtc/rtc0/wakealarm" 0
-assert_contains "$W/hook.log" "no hibernate timer" "P1 logs no-timer"
+if guard_range_ok; then ok "P1 AC suspend arms AC guard ~12h out"; else bad "P1 guard off ($(cat /run/yoga-s2h-acguard 2>/dev/null || echo missing))"; fi
+assert_file_val "P1 wakealarm armed to guard" "$W/rtc/rtc0/wakealarm" "$(cat /run/yoga-s2h-acguard)"
+assert_contains "$W/hook.log" "AC check at" "P1 logs AC check"
+assert_contains "$W/hook.log" "ac=1" "P1 logs raw AC reading"
 
 reset_state
+echo 9999999999 > /run/yoga-s2h-acguard   # stale guard must not survive
 now=$(date +%s)
 run_hook pre suspend
 got=$(cat /run/yoga-s2h-deadline)
@@ -193,7 +214,9 @@ else
   bad "P2 deadline off (got $got, now $now)"
 fi
 assert_file_val "P2 wakealarm armed to deadline" "$W/rtc/rtc0/wakealarm" "$got"
+assert_absent "P2 battery suspend clears stale guard" /run/yoga-s2h-acguard
 assert_contains "$W/hook.log" "suspend on battery" "P2 logs battery suspend"
+assert_contains "$W/hook.log" "bat=discharging/80%" "P2 logs raw battery reading"
 
 reset_state
 pending=$(date +%s | awk '{ print $1 + 3000 }')
@@ -205,19 +228,21 @@ assert_contains "$W/hook.log" "keeping pending hibernate deadline" "P3 logs keep
 reset_state
 run_hook_parked pre suspend
 assert_absent "P4 parked mode arms nothing" /run/yoga-s2h-deadline
+assert_absent "P4 parked mode arms no guard" /run/yoga-s2h-acguard
 assert_contains "$W/hook.log" "hibernate parked, no RTC timer" "P4 logs parked"
 
 # ---------------------------------------------------------------------------
 echo "== post:suspend =="
 reset_state
 set_lid open
-echo 2 > /run/yoga-s2h-openlid
+echo 2 > /run/yoga-s2h-acguard   # any leftover guard must go on manual wake
 set_deadline_rel 600
 run_hook post suspend
 assert_absent "S1 manual wake clears deadline" /run/yoga-s2h-deadline
-assert_absent "S1 manual wake resets open-lid counter" /run/yoga-s2h-openlid
+assert_absent "S1 manual wake clears leftover guard" /run/yoga-s2h-acguard
 assert_file_val "S1 manual wake clears wakealarm" "$W/rtc/rtc0/wakealarm" 0
 assert_contains "$W/hook.log" "manual wake" "S1 logs manual wake"
+assert_contains "$W/hook.log" "irq=" "S1 logs wakeup irq"
 
 reset_state
 set_deadline_rel 600
@@ -226,67 +251,143 @@ run_hook post suspend
 assert_file_val "S2 spurious wake clears wakealarm" "$W/rtc/rtc0/wakealarm" 0
 assert_contains "$W/hook.log" "spurious wake" "S2 logs spurious wake"
 
+# S3a/S3b: AC at the deadline wins whatever the lid says
 reset_state
 set_ac 1
 set_lid open
 set_deadline_rel 30
 run_hook post suspend
-assert_absent "S3 AC-at-deadline clears state" /run/yoga-s2h-deadline
-assert_contains "$W/hook.log" "on AC: staying awake" "S3 logs AC stay-awake (lid open — AC wins)"
+assert_absent "S3a AC-at-deadline clears state (lid open)" /run/yoga-s2h-deadline
+assert_contains "$W/hook.log" "on AC: staying awake" "S3a logs AC stay-awake (lid open — AC wins)"
 
+reset_state
+set_ac 1
+set_deadline_rel 30
+run_hook post suspend
+assert_absent "S3b AC-at-deadline clears state (lid closed)" /run/yoga-s2h-deadline
+assert_contains "$W/hook.log" "on AC: staying awake" "S3b logs AC stay-awake (lid closed — AC wins)"
+assert_no_call "S3b never schedules a hibernate" "unit=yoga-s2h-hibernate"
+
+# S4/S5: single-deadline policy — hibernate at the first deadline,
+# whatever the lid says
 reset_state
 set_lid open
 set_deadline_rel 30
 run_hook post suspend
-assert_file_val "S4 window 1 increments counter" /run/yoga-s2h-openlid 1
-assert_file_val "S4 records re-suspend decision" /run/yoga-s2h-decision openlid-resuspend
-assert_calls "S4 schedules 15s recheck" "systemd-run .*unit=yoga-s2h-recheck.*on-active=15s"
-assert_contains "$W/hook.log" "window 1/2 elapsed: re-suspending in 15s" "S4 logs window 1"
-
-reset_state
-set_lid open
-echo 1 > /run/yoga-s2h-openlid
-set_deadline_rel 30
-run_hook post suspend
-assert_absent "S5 window 2 consumes counter" /run/yoga-s2h-openlid
-assert_calls "S5 defers hibernate 3s via transient unit" "systemd-run .*unit=yoga-s2h-hibernate.*on-active=3s.*systemctl hibernate"
-assert_contains "$W/hook.log" "window 2/2 elapsed: hibernating" "S5 logs window 2"
+assert_absent "S4 lid-open deadline disarms" /run/yoga-s2h-deadline
+assert_file_val "S4 records hibernate marker" /run/yoga-s2h-decision hibernate
+assert_calls "S4 defers hibernate 3s via transient unit" "unit=yoga-s2h-hibernate.*yoga-s2h hibernate$"
+assert_contains "$W/hook.log" "suspend deadline reached: hibernating" "S4 logs deadline hibernate (lid open)"
+assert_contains "$W/hook.log" "lid=open" "S4 logs raw lid reading"
 
 reset_state
 set_deadline_rel 30
 run_hook post suspend
-assert_calls "S6 lid-closed deadline defers hibernate" "systemd-run .*unit=yoga-s2h-hibernate.*systemctl hibernate"
-assert_contains "$W/hook.log" "suspend deadline reached: hibernating" "S6 logs deadline hibernate"
+assert_file_val "S5 records hibernate marker" /run/yoga-s2h-decision hibernate
+assert_calls "S5 defers hibernate 3s via transient unit" "unit=yoga-s2h-hibernate.*yoga-s2h hibernate$"
+assert_contains "$W/hook.log" "suspend deadline reached: hibernating" "S5 logs deadline hibernate (lid closed)"
 
+# S6/S7: parked mode distinguishes the two lid states only in the log
 reset_state
 set_lid open
 set_deadline_rel 30
 run_hook_parked post suspend
-assert_no_call "S7 parked open-lid schedules nothing" "systemd-run"
-assert_contains "$W/hook.log" "hibernate parked" "S7 logs parked stay-awake"
+assert_no_call "S6 parked open-lid schedules nothing" "systemd-run"
+assert_contains "$W/hook.log" "staying awake until the next idle suspend" "S6 logs parked stay-awake"
 
 reset_state
 set_deadline_rel 30
 run_hook_parked post suspend
-assert_no_call "S8 parked deadline schedules nothing" "systemd-run"
-assert_contains "$W/hook.log" "re-suspending" "S8 logs parked re-suspend"
+assert_no_call "S7 parked deadline schedules nothing" "systemd-run"
+assert_contains "$W/hook.log" "re-suspending" "S7 logs parked re-suspend"
+
+# ---------------------------------------------------------------------------
+echo "== AC-loss guard (G) =="
+# G1: guard fired, still on AC → re-arm next check-in + recheck re-suspend
+reset_state
+set_ac 1
+set_guard_rel -30
+run_hook post suspend
+if guard_range_ok; then ok "G1 guard re-armed ~12h out"; else bad "G1 guard re-arm off ($(cat /run/yoga-s2h-acguard 2>/dev/null || echo missing))"; fi
+assert_file_val "G1 records ac-guard decision" /run/yoga-s2h-decision ac-guard
+assert_calls "G1 schedules 15s recheck" "unit=yoga-s2h-recheck.*on-active=15s"
+assert_contains "$W/hook.log" "still on AC" "G1 logs still-on-AC"
+
+# G2: guard fired, on battery at 80% → AC lost, window opens via recheck
+reset_state
+set_bat 80
+set_guard_rel -30
+run_hook post suspend
+assert_absent "G2 guard consumed" /run/yoga-s2h-acguard
+assert_file_val "G2 records ac-guard decision" /run/yoga-s2h-decision ac-guard
+assert_no_call "G2 does not hibernate at 80%" "unit=yoga-s2h-hibernate"
+assert_calls "G2 schedules 15s recheck" "unit=yoga-s2h-recheck.*on-active=15s"
+assert_contains "$W/hook.log" "AC lost during sleep" "G2 logs AC lost"
+
+# G3: guard fired, on battery at 20% → hibernate immediately
+reset_state
+set_bat 20
+set_guard_rel -30
+run_hook post suspend
+assert_absent "G3 guard consumed" /run/yoga-s2h-acguard
+assert_file_val "G3 records hibernate marker" /run/yoga-s2h-decision hibernate
+assert_calls "G3 defers hibernate at low battery" "unit=yoga-s2h-hibernate.*yoga-s2h hibernate$"
+assert_contains "$W/hook.log" "hibernating" "G3 logs low-battery hibernate"
+
+# G4: manual wake well before the guard → guard cleared, nothing scheduled
+reset_state
+set_ac 1
+set_guard_rel 600
+run_hook post suspend
+assert_absent "G4 guard cleared on manual wake" /run/yoga-s2h-acguard
+assert_no_call "G4 schedules nothing" "systemd-run"
+assert_contains "$W/hook.log" "guard cleared" "G4 logs guard cleared"
+
+# G5: parked + guard fired on low battery → re-suspend, never hibernate
+reset_state
+set_bat 20
+set_guard_rel -30
+run_hook_parked post suspend
+assert_no_call "G5 parked schedules no hibernate" "unit=yoga-s2h-hibernate"
+assert_file_val "G5 parked records ac-guard" /run/yoga-s2h-decision ac-guard
+assert_calls "G5 parked schedules recheck" "unit=yoga-s2h-recheck.*on-active=15s"
+
+# G6: early wake on battery, lid closed = spurious → window opens (no
+# idle wait, no dependence on logind's holdoff)
+reset_state
+set_guard_rel 600
+run_hook post suspend
+assert_absent "G6 guard consumed" /run/yoga-s2h-acguard
+assert_file_val "G6 records ac-guard decision" /run/yoga-s2h-decision ac-guard
+assert_calls "G6 schedules 15s recheck" "unit=yoga-s2h-recheck.*on-active=15s"
+assert_contains "$W/hook.log" "AC lost during sleep" "G6 logs AC lost on early wake"
+
+# G7: early wake on battery with the lid OPEN = the user: guard cleared,
+# stay awake (the later idle suspend opens a normal window)
+reset_state
+set_lid open
+set_guard_rel 600
+run_hook post suspend
+assert_absent "G7 guard cleared on open-lid early wake" /run/yoga-s2h-acguard
+assert_no_call "G7 schedules nothing" "systemd-run"
+assert_contains "$W/hook.log" "guard cleared" "G7 logs guard cleared"
 
 # ---------------------------------------------------------------------------
 echo "== recheck (transient unit path) =="
 reset_state
-echo openlid-resuspend > /run/yoga-s2h-decision
-echo 1 > /run/yoga-s2h-openlid
-set_ac 1
+echo ac-guard > /run/yoga-s2h-decision
 run_recheck
-assert_no_call "R1 AC at recheck stays awake" "systemctl (suspend|reboot)"
-assert_absent "R1 AC drops window counter" /run/yoga-s2h-openlid
-assert_contains "$W/hook.log" "on AC, staying awake" "R1 logs AC stay-awake"
+assert_calls "R1 ac-guard recheck re-suspends" "^systemctl suspend$"
+assert_contains "$W/hook.log" "ac-guard recheck: re-suspending" "R1 logs re-suspend"
 
+# R2: an AC sleep is nearly always an idle suspend with the lid OPEN —
+# the recheck must still go back to sleep (lid state is not "user here")
 reset_state
-echo openlid-resuspend > /run/yoga-s2h-decision
+echo ac-guard > /run/yoga-s2h-decision
+set_lid open
 run_recheck
-assert_calls "R2 recheck re-suspends" "systemctl suspend"
-assert_contains "$W/hook.log" "re-suspending (next deadline hibernates)" "R2 logs re-suspend"
+assert_calls "R2 ac-guard recheck re-suspends with the lid open too" "^systemctl suspend$"
+assert_contains "$W/hook.log" "ac-guard recheck: re-suspending" "R2 logs re-suspend (lid open)"
 
 reset_state
 echo reboot > /run/yoga-s2h-decision
@@ -308,6 +409,36 @@ assert_contains "$W/hook.log" "lid is open, staying awake" "R5 logs lid-open sta
 reset_state
 run_recheck
 assert_no_call "R6 no decision is a no-op" "systemctl"
+
+# R7: a hibernate marker belongs to the deferred-hibernate timer — the
+# recheck must neither act on it nor consume it
+reset_state
+echo hibernate > /run/yoga-s2h-decision
+run_recheck
+assert_no_call "R7 recheck leaves a hibernate marker alone" "systemctl"
+assert_file_val "R7 hibernate marker preserved" /run/yoga-s2h-decision hibernate
+
+# ---------------------------------------------------------------------------
+echo "== deferred hibernate entry (D) =="
+reset_state
+echo hibernate > /run/yoga-s2h-decision
+run_deferred
+assert_calls "D1 executes hibernate on battery" "^systemctl hibernate$"
+assert_absent "D1 marker consumed" /run/yoga-s2h-decision
+assert_contains "$W/hook.log" "deferred hibernate: executing" "D1 logs execution"
+
+reset_state
+set_ac 1
+echo hibernate > /run/yoga-s2h-decision
+run_deferred
+assert_no_call "D2 AC at fire time cancels hibernate" "^systemctl hibernate$"
+assert_absent "D2 marker consumed" /run/yoga-s2h-decision
+assert_contains "$W/hook.log" "cancelled" "D2 logs cancel"
+
+reset_state
+run_deferred
+assert_no_call "D3 no marker is a no-op" "systemctl"
+assert_contains "$W/hook.log" "without hook marker" "D3 logs ignore"
 
 # ---------------------------------------------------------------------------
 echo "== pre:hibernate =="
@@ -378,7 +509,7 @@ set_uptime 1734
 touch "$M/smu"
 run_hook post hibernate
 assert_file_val "B4 SMU abort decides reboot" /run/yoga-s2h-decision reboot
-assert_calls "B4 defers reboot recheck 15s" "systemd-run .*unit=yoga-s2h-recheck.*on-active=15s"
+assert_calls "B4 defers reboot recheck 15s" "unit=yoga-s2h-recheck.*on-active=15s"
 assert_contains "$W/hook.log" "reboot pending" "B4 logs reboot pending"
 
 # B5: shallow abort — no SMU marker
@@ -402,6 +533,13 @@ set_uptime 1734
 touch "$M/mono-empty"
 run_hook post hibernate
 assert_contains "$W/hook.log" "abort detection skipped" "B7 skips detection without monotonic clock"
+
+# B8: post:hibernate clears leftover guard state
+reset_state
+swap_on_zram
+echo 123 > /run/yoga-s2h-acguard
+run_hook post hibernate
+assert_absent "B8 post:hibernate clears guard file" /run/yoga-s2h-acguard
 
 echo "S2H-HARNESS: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
