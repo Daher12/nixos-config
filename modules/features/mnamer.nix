@@ -46,10 +46,11 @@ let
 
   json = pkgs.formats.json { };
 
-  # One generator, two configs. Per-lane differences: the destination pair,
-  # the episode metadata provider (kids lane = TVDb, which honors
-  # language=de — TvMaze, the main lane's provider, sends no language and
-  # is not localized), and a lane-specific ignore entry: the MAIN config
+  # One generator, four configs (safe + guess per lane). Per-lane
+  # differences: the destination pair, the episode metadata provider
+  # (episodeApi/kinderEpisodeApi, both defaulting to tvmaze — TvDb v3
+  # search went 404 upstream ~2026-11), and a lane-specific ignore entry:
+  # the MAIN config
   # excludes the kinder subtree (mnamer matches ignore regexes against the
   # full absolute path), so a main-lane import can never pull kids titles
   # into movies/shows even when the kinder import is declined or only
@@ -191,15 +192,18 @@ let
         mnamer-tools kinder-overview  # kinder sub-lane
         mnamer-tools review           # both lanes: only your picks move
 
-      Table of the lane, then ONE FIX card per file that needs a decision
-      (mnamer's match looks suspicious, no provider hit with a filename
-      guess, no hit at all): researched top-3 matches, g = the filename
-      guess, i = a typed id, k = keep mnamer's match, Enter = leave in the
-      lane, q = leave the rest. Every pick is --test-previewed before it
-      counts. ONE y/N imports the confirmed rows + your picks; review
-      never imports confirmed rows — only your picks move. Guesses move a
-      file only when its card is answered g. The raw escape hatch is the
-      bare mnamer binary (--id-* directives, one file per invocation).
+      Table of the lane, then ONE FIX card per decision — a single file,
+      or every episode of one series that needs one (mnamer's match looks
+      suspicious, no provider hit with a filename guess, no hit at all):
+      researched top-3 matches, g = the filename guess, i = a typed id,
+      n = number "Yakari 01"-style files into SxxExx episode names,
+      k = keep mnamer's match, Enter = leave in the lane, q = leave the
+      rest. Series picks preview and move ALL their episodes in ONE
+      mnamer run. Every pick is --test-previewed before it counts. ONE
+      y/N imports the confirmed rows + your picks; review never imports
+      confirmed rows — only your picks move. Guesses move a file only
+      when its card is answered g. The raw escape hatch is the bare
+      mnamer binary (--id-* directives, one file per invocation).
 
         --no-prompt   overview only: table + would-import summary, move
                       nothing, ask nothing

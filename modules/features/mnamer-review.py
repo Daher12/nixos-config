@@ -5,17 +5,22 @@
 # / review) is ONE flow: parses mnamer's OWN --test output (so the preview
 # is by construction what a real import would do) for the safe config AND
 # the guess config, splits the lane into CONFIRMED / SUSPICIOUS / GUESSED /
-# UNMATCHED / COLLISION / SKIPPED, then offers ONE framed fix card per file
-# that needs a decision: mnamer's match flagged by the wrong-match screen
-# (flag_suspicious — no_guess only guards zero-hit files), or a no-hit file
-# with its filename guess as the `g` answer. Cards research rename
-# suggestions via direct TMDb/TvMaze queries (language=de, ae/ue/oe<->ä/ü/ö,
-# und/and, loose variants — the known scene-name failure class) and execute
-# PICKED renames through mnamer's --id-* directives. This script NEVER
-# moves a file itself: every accepted pick is applied by mnamer, which
-# enforces all formatting, destination and no-overwrite rules. Overview
-# mode additionally imports the confirmed rows in one bulk run after the
-# final y/N; review mode never touches confirmed rows.
+# UNMATCHED / COLLISION / SKIPPED, then offers ONE framed fix card per
+# DECISION: a single file, or every episode of one series that needs one
+# (mnamer's match flagged by the wrong-match screen flag_suspicious —
+# no_guess only guards zero-hit files — or a no-hit file with its filename
+# guess as the `g` answer). A series card answers once for ALL its files:
+# one id, one preview, one mnamer run. Cards research rename suggestions
+# via direct TMDb/TvMaze queries (language=de, ae/ue/oe<->ä/ü/ö, und/and,
+# loose variants — the known scene-name failure class) and execute PICKED
+# renames through mnamer's --id-* directives. `n` on a numbered movie card
+# ("Yakari 01.mkv" class) renames the siblings into SxxExx episode names —
+# the ONE place this script touches files itself, always inside the lane,
+# with a build-then-rename collision check and rollback. Everything else
+# is applied by mnamer, which enforces all formatting, destination and
+# no-overwrite rules. Overview mode additionally imports the confirmed
+# rows in one bulk run after the final y/N; review mode never touches
+# confirmed rows.
 #
 # All prompts go through readline when the module is available, so arrow
 # keys edit the line instead of leaking ^[[A artifacts into the answer.
@@ -36,6 +41,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -278,7 +284,7 @@ class Box:
         """Footer prompt band: ├──┤ + inline question + └──┘ after answer.
 
         Narrow terminals: a compact `short` question is preferred when the
-        long one wouldn't fit; the [y/c/N] tail is NEVER truncated. The
+        long one wouldn't fit; the [y/N] option tail is NEVER truncated. The
         prompt goes through input() (with ask_prompt) so the readline
         editor owns the line — arrow keys edit instead of landing in the
         answer as ^[[A artifacts.
@@ -329,19 +335,79 @@ def crawl_media(dirp):
     return found
 
 
+def _parse_params(lines):
+    """{series, name, season, episode} from mnamer's `search parameters` block.
+
+    mnamer 2.6.0 prints one ` - key = value` line per field (probed live
+    2026-11-29); parse that per line, with a tolerant whole-blob fallback
+    should a future version print a single dict repr instead. Never
+    ast.literal_eval — the block is display output, not data. Episodes
+    carry series/season/episode, movies carry name — absent fields stay
+    None."""
+    out = {"series": None, "name": None, "season": None, "episode": None}
+    kv = {}
+    for line in lines:
+        m = re.match(r"^\s*-\s*([\w ]+?)\s*=\s*(.*)$", line)
+        if m:
+            kv[m.group(1).strip()] = m.group(2).strip()
+
+    def grab(key):
+        v = kv.get(key)
+        if v is None:
+            return None
+        v = v.strip().strip("'\"")
+        return None if v in ("", "None") else v  # mnamer prints None fields
+
+    out["series"] = grab("series")
+    out["name"] = grab("name")
+    for key in ("season", "episode"):
+        v = grab(key)
+        if v and v.isdigit():
+            out[key] = int(v)
+    if out["series"] is None and lines:
+        blob = " ".join(lines)
+        m = re.search(r"\bseries['\"]?\s*[:=]\s*['\"]?(.+?)['\"]?(?:,\s|\}|$)", blob)
+        if m:
+            out["series"] = m.group(1).strip() or None
+        for key in ("season", "episode"):
+            m = re.search(rf"\b{key}['\"]?\s*[:=]\s*(\d+)", blob)
+            if m:
+                out[key] = int(m.group(1))
+    return out
+
+
 def parse_mnamer_output(text):
     """Parse `--test --batch --verbose --no-style` output into records.
 
     Per-file sequence (mnamer 2.6.0 frontends.py): heading
     `Processing <type> "<file>" (<size>)`, then (verbose) the absolute
-    source path, then the verdict: `moving to <dest>` |
+    source path, then the `search parameters` block (what mnamer parsed
+    from the filename — series/season/episode land in the record's
+    "parsed"), then the verdict: `moving to <dest>` |
     `skipping (--no-guess|--no-overwrite|user request)` |
     `no matches found` | `network error`.
     """
     records = []
     cur = None
+    params = None
     for raw in text.splitlines():
         line = raw.rstrip()
+        if params is not None:
+            # The block ends at the first empty line (frontends.py prints
+            # one right after the dict) — or at a verdict line, should a
+            # future version drop that blank.
+            if not line or re.match(
+                r"^(moving to |skipping \(|no matches found$|network error$)",
+                line,
+            ):
+                if cur is not None:
+                    cur["parsed"] = _parse_params(params)
+                params = None
+                if not line:
+                    continue
+            else:
+                params.append(line)
+                continue
         m = re.match(r'^Processing .*?"(.+)" \(([^)]*)\)$', line)
         if m:
             cur = {
@@ -352,6 +418,7 @@ def parse_mnamer_output(text):
                 "status": None,
                 "destination": None,
                 "reason": None,
+                "parsed": None,
             }
             records.append(cur)
             continue
@@ -360,6 +427,9 @@ def parse_mnamer_output(text):
         # verbose debug line: the absolute source path (exists on disk)
         if cur["source"] is None and line.startswith("/") and os.path.exists(line):
             cur["source"] = line
+            continue
+        if line.strip() == "search parameters":
+            params = []
             continue
         m = re.match(r"^moving to (.+)$", line)
         if m:
@@ -397,13 +467,16 @@ def fill_sources(records, lane_dir):
 def run_mnamer_test(mnamer, config, target, verbose=True, extra=None):
     # extra: additional value flags appended before the target (used by
     # the import override preview, e.g. ["--id-tvmaze", "84261"]).
+    # target: one path or a list — a series pick previews ALL its files
+    # in ONE mnamer call (the --id-* directive is session-wide; each file
+    # keeps its own season/episode from its name).
     argv = [mnamer, "--config-path", config, "--test", "--batch"]
     if verbose:
         argv.append("--verbose")
     argv += ["--no-style"]
     if extra:
         argv += extra
-    argv += [target]
+    argv += target if isinstance(target, list) else [target]
     proc = subprocess.run(argv, capture_output=True, text=True, timeout=900)
     if proc.returncode != 0 and not proc.stdout.strip():
         eprint(f"  mnamer exited {proc.returncode}: {proc.stderr.strip()[:300]}")
@@ -786,13 +859,18 @@ def pick_directive(cand, lane):
 def parse_manual_id(text, kind, episode_api):
     """(directive, id) from a typed id, or (None, hint).
 
-    Accepts "<id>" and "<provider>-<id>" (tmdb|tvdb|tvmaze). A bare id
-    defaults to the lane's episode provider on series rows and tmdb on
-    movie rows. Cross-kind combos are rejected with a hint (mnamer's
-    --id-tmdb is movie-side; --id-tvdb/--id-tvmaze are episode-side)."""
+    Accepts "<id>", "<provider>-<id>" and "<provider>:<id>"
+    (tmdb|tvdb|tvmaze). A bare id defaults to the lane's episode provider
+    on series rows and tmdb on movie rows. Cross-kind combos are rejected
+    with a hint (mnamer's --id-tmdb is movie-side; --id-tvdb/--id-tvmaze
+    are episode-side)."""
     text = (text or "").strip().lower()
     if not text:
         return None, "empty id"
+    if "-" not in text and ":" in text:
+        head = text.split(":", 1)[0]
+        if head in PROVIDERS:
+            text = text.replace(":", "-", 1)
     prov, ident = None, text
     if "-" in text:
         p, i2 = text.split("-", 1)
@@ -803,23 +881,61 @@ def parse_manual_id(text, kind, episode_api):
     if kind == "series" and prov == "tmdb":
         return None, "shows need tvdb-<id> or tvmaze-<id> (no --id-tmdb for series)"
     if kind == "movie" and prov != "tmdb":
-        return None, "movies need tmdb-<id>"
+        return None, (
+            "mnamer sees this as a movie (no S01E01 in the name) — a series"
+            " id needs names like Yakari.S01E01.mkv"
+        )
     if not ident.isdigit():
         return None, "ids are numeric (e.g. 84261 or tvdb-450094)"
     return "--id-" + prov, ident
 
 
-def preview_directive(mnamer, config, source, directive):
-    """Destination a forced id would produce (--test + the directive on
-    this ONE file), or None when it matches nothing. The id+test combo is
-    live-verified against mnamer 2.6.0 (2026-11-27)."""
+def preview_directive(mnamer, config, sources, directive):
+    """Per-source outcome a forced id would produce, in input order.
+
+    ONE --test call over ALL sources (a series pick previews every one of
+    its files in a single run) with the --id-* directive resolved at pick
+    time; returns [{"source", "dest", "status", "reason", "parsed"}] — a
+    source mnamer never mentions gets status "missing". The id+test combo
+    is live-verified against mnamer 2.6.0 (2026-11-27)."""
     flag, ident = directive
     recs, _ = parse_mnamer_output(
         run_mnamer_test(
-            mnamer, config, source, verbose=False, extra=[flag, str(ident)]
+            mnamer, config, sources, verbose=True, extra=[flag, str(ident)]
         )
     )
-    return next((r["destination"] for r in recs if r["destination"]), None)
+    by_src = {}
+    by_base = {}
+    for r in recs:
+        if r["source"]:
+            by_src[r["source"]] = r
+        else:
+            by_base.setdefault(r["basename"], []).append(r)
+    out = []
+    for src in sources:
+        rec = by_src.get(src)
+        if rec is None:
+            cands = by_base.get(os.path.basename(src), [])
+            rec = next((c for c in cands if c["source"] is None), None) or (
+                cands[0] if cands else None
+            )
+        if rec is None:
+            out.append({
+                "source": src,
+                "dest": None,
+                "status": "missing",
+                "reason": None,
+                "parsed": None,
+            })
+        else:
+            out.append({
+                "source": src,
+                "dest": rec["destination"],
+                "status": rec["status"],
+                "reason": rec["reason"],
+                "parsed": rec["parsed"],
+            })
+    return out
 
 
 # ------------------------------------------------------------------ lanes
@@ -833,194 +949,587 @@ def count_mask(dirp):
     return n
 
 
+# -------------------------------------------------- grouping + renumbering
+
+
+def media_kind(r):
+    """Movie/series verdict from mnamer's own heading word."""
+    return "movie" if "movie" in (r["media"] or "").lower() else "series"
+
+
+def _row_why(row):
+    """Per-row failure reason for a preview miss (human-readable)."""
+    if row["status"] == "collision":
+        return "already in the library (destination exists)"
+    if row["status"] == "missing":
+        return "mnamer never reported this file"
+    if row["reason"] == "network error":
+        return "provider did not answer"
+    if row["status"] == "skipped":
+        return f"skipped ({row['reason'] or '?'})"
+    if row["reason"] in ("--no-guess", "no matches found"):
+        return "no match on the provider"
+    return row["reason"] or "no hit"
+
+
+# A trailing STANDALONE 1-3 digit number ("Yakari 1", "Folge 01") — the
+# separator (or start-of-stem) requirement keeps a year's last digits
+# from counting ("Some Movie 2019" is not a numbered file).
+_TRAIL_NUM = re.compile(r"(?:^|[\s._-])\d{1,3}$")
+
+
+def numbered_stem(src):
+    """Filename stem minus its trailing standalone number, or None when
+    the name has no such number ("Yakari 1.mkv" -> "Yakari", a bare
+    "12.mkv" -> None, "Some Movie 2019.mkv" -> None)."""
+    stem = os.path.splitext(os.path.basename(src))[0]
+    m = _TRAIL_NUM.search(stem)
+    if not m:
+        return None
+    return stem[: m.start()].rstrip(" ._-") or None
+
+
+def group_cards(rows, lane_dir):
+    """Merge flat card rows into decision cards, first-appearance order.
+
+    A card is ONE decision: every no-hit or wrong-match episode of the
+    same series shares one card (one id, one preview, one mnamer run);
+    movie rows stay one-per-file. Series rows group by their parsed
+    series name; without one, by their directory — unless that is the
+    lane root itself (files dumped at lane top level share nothing).
+    rows: [(card_kind, row, guess)] in the flat order."""
+    lane_dir = os.path.normpath(lane_dir)
+    cards = []
+    index = {}
+    for kind, r, guess in rows:
+        if media_kind(r) == "series":
+            series = (r.get("parsed") or {}).get("series")
+            if series:
+                key = ("series", series.lower())
+            else:
+                parent = os.path.normpath(os.path.dirname(r["source"] or ""))
+                if parent and parent != lane_dir:
+                    key = ("dir", parent)
+                else:
+                    key = ("file", r["source"])
+        else:
+            key = ("file", r["source"])
+        card = index.get(key)
+        if card is None:
+            card = {"key": key, "members": []}
+            index[key] = card
+            cards.append(card)
+        card["members"].append({"row": r, "card_kind": kind, "guess": guess})
+    return cards
+
+
+def renumber_group(sources, ui):
+    """Rename numbered sibling files in the lane to SxxExx episode names.
+
+    "Yakari 01.mkv" class: order by trailing number (missing sorts last,
+    ties by name), ask for season and first episode, build ALL targets
+    first and refuse on any collision (nothing renamed), then rename with
+    rollback. Returns the (old, new) pairs in episode order — every source,
+    renamed or not — or None when the user backed out or a target existed."""
+    def order_key(src):
+        stem = os.path.splitext(os.path.basename(src))[0]
+        m = re.search(r"(\d{1,3})$", stem)
+        return (int(m.group(1)) if m else 10 ** 6, src)
+
+    ordered = sorted(sources, key=order_key)
+    season_raw = _ask(ui.bold("  season [1]: "))
+    if season_raw is None:
+        return None
+    first_raw = _ask(ui.bold("  first episode [1]: "))
+    if first_raw is None:
+        return None
+    season_raw = season_raw or "1"
+    first_raw = first_raw or "1"
+    if not season_raw.isdigit() or not first_raw.isdigit():
+        print(ui.red("   [✗] season/episode must be numbers — nothing renamed"))
+        return None
+    season_i, ep_i = int(season_raw), int(first_raw)
+
+    print(ui.dim(ui.clean(
+        "   order: " + ", ".join(os.path.basename(s) for s in ordered)
+    )))
+    targets = []  # (old, new) in episode order — every source, renamed or not
+    renames = []  # the subset whose name actually changes
+    for src in ordered:
+        _stem, ext = os.path.splitext(os.path.basename(src))
+        stem = numbered_stem(src) or "episode"
+        dst = os.path.join(
+            os.path.dirname(src), f"{stem}.S{season_i:02d}E{ep_i:02d}{ext}"
+        )
+        targets.append((src, dst))
+        if dst != src:
+            renames.append((src, dst))
+        ep_i += 1
+    new_names = [dst for _s, dst in targets]
+    blocked = next((dst for _s, dst in renames if os.path.exists(dst)), None)
+    if len(set(new_names)) != len(new_names) or blocked:
+        print(ui.red(
+            "   [✗] target already exists: "
+            + ui.clean(blocked or new_names[0])
+            + " — nothing renamed"
+        ))
+        return None
+    done = []
+    try:
+        for src, dst in renames:
+            os.rename(src, dst)
+            done.append(dst)
+    except OSError as exc:
+        for i, dst in enumerate(done):
+            try:
+                os.rename(dst, renames[i][0])
+            except OSError:
+                pass
+        print(ui.red(f"   [✗] rename failed ({exc}) — rolled back"))
+        return None
+    if done:
+        span = (
+            f"{os.path.basename(done[0])} {ui.g['ell']} {os.path.basename(done[-1])}"
+            if len(done) > 1
+            else os.path.basename(done[0])
+        )
+        print(ui.green(f"   [{ui.g['ok']}] renamed in the lane: {ui.clean(span)}"))
+    return targets
+
+
+def explain_failure(lane, directive, rows):
+    """A human reason for a failed series-id preview, or None.
+
+    Only speaks for --id-tvmaze/--id-tvdb previews that produced no
+    destination at all: distinguishes a wrong id namespace (no such
+    show), episode numbers TVMaze does not list, and a dead provider —
+    the cases that used to all print the same "matched nothing"."""
+    flag, ident = directive
+    if flag == "--id-tmdb" or not rows:
+        return None
+    try:
+        if flag == "--id-tvdb":
+            show = http_json(
+                "https://api.tvmaze.com/lookup/shows",
+                params={"thetvdb": str(ident)},
+            )
+        else:
+            show = http_json(f"https://api.tvmaze.com/shows/{ident}")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            hint = (
+                " — a TVDb id? type tvdb-" + str(ident)
+                if flag == "--id-tvmaze"
+                else ""
+            )
+            return f"TVMaze has no show {ident}{hint}"
+        return (
+            "TVMaze did not answer from this machine —"
+            " network or rate limit, try again"
+        )
+    except Exception:
+        return (
+            "TVMaze did not answer from this machine —"
+            " network or rate limit, try again"
+        )
+    if isinstance(show, list):  # lookup answers one show; stay defensive
+        show = show[0] if show else None
+    if not isinstance(show, dict) or not show.get("id"):
+        return None
+    tvmaze_id = show["id"]
+    name = show.get("name") or "?"
+    try:
+        eps = http_json(
+            f"https://api.tvmaze.com/shows/{tvmaze_id}/episodes",
+            params={"specials": 0},
+        )
+    except Exception:
+        return None  # the show exists — its episode list is not the blocker to name
+    if not isinstance(eps, list):
+        return None
+    seasons = sorted({e.get("season") for e in eps if e.get("season") is not None})
+    # TVMaze names an episode's number `number` (no `episode` key) — the
+    # same field mnamer's own TvMaze provider reads.
+    have = {(e.get("season"), e.get("number")) for e in eps}
+    for r in rows:
+        if r["status"] == "collision":
+            continue
+        p = r.get("parsed") or {}
+        s, e = p.get("season"), p.get("episode")
+        if s is None or e is None:
+            return (
+                os.path.basename(r["source"])
+                + ": no SxxExx in the name, so mnamer cannot place it"
+            )
+        if (s, e) in have:
+            # Numbering is fine — mnamer missed an episode TVMaze does
+            # list, so this was mnamer's own lookup failing.
+            return (
+                f"TVMaze lists S{s:02d}E{e:02d} for \"{name}\" — mnamer's"
+                " own lookup failed anyway (timeout or rate limit? try again)"
+            )
+        span = (
+            f"seasons {seasons[0]}-{seasons[-1]}"
+            if len(seasons) > 1
+            else (f"season {seasons[0]}" if seasons else "no seasons")
+        )
+        return (
+            f"S{s:02d}E{e:02d} is not in TVMaze's list for \"{name}\""
+            f" ({span}, {len(eps)} episodes)"
+        )
+    return None
+
+
 # ------------------------------------------------------- fix cards + flow
 
 
-def fix_card(lane, mnamer, ui, kind, r, idx, total, guess=None, can_keep=True):
-    """One framed FIX card for a row that needs a decision.
+def fix_card(lane, mnamer, ui, card, idx, total, can_keep=True, num_pool=()):
+    """One framed FIX card per DECISION: a single file, or every episode
+    of one series that needs one.
 
     kind "suspicious": mnamer's match was flagged (flag_suspicious) — the
     card shows the match, the flag reasons and researched top-3 candidates;
-    `k` keeps mnamer's match (rides the bulk import in overview mode).
-    kind "nohit": the file has no provider hit — optionally offering the
-    filename guess (no_guess=false config) as the `g` answer, marked
-    [unverified]. Candidates AND typed ids are --test-previewed with the
-    --id-* directive resolved at pick time, so the previewed move IS the
-    executed one (run_picks re-uses the same directive). Returns
-    ("pick", pick) | ("keep", None) | ("leave", None) | ("quit", None);
-    EOF answers quit (remaining cards are left untouched).
-    """
+    `k` keeps mnamer's match for the flagged rows (rides the bulk import in
+    overview mode). kind "nohit": the file(s) have no provider hit —
+    optionally offering the filename guess (no_guess=false config) as the
+    `g` answer, marked [unverified]. Candidates AND typed ids are
+    --test-previewed with the --id-* directive resolved at pick time over
+    ALL member sources (one preview, one mnamer run — files the id cannot
+    place are named and stay in the lane), so the previewed move IS the
+    executed one (run_picks re-uses the same directive). `n` (numbered
+    movie cards) renames the siblings into SxxExx names and re-renders the
+    card as a series card. Returns ("pick", pick) | ("keep", rows) |
+    ("leave", None) | ("quit", None); EOF answers quit (remaining cards
+    are left untouched)."""
     roots = library_roots(lane["config"])
-    basename = os.path.basename(r["source"])
-    media_kind = "movie" if "movie" in (r["media"] or "").lower() else "series"
-    box = Box(
-        ui,
-        f"FIX {idx}/{total} · {basename}",
-        "suspicious" if kind == "suspicious" else "no hit",
-    )
-    if kind == "suspicious":
-        mtitle, _ = matched_title(r, roots)
-        box.plain(
-            ui.g["collision"] + " mnamer matched: "
-            + (mtitle or r["destination"] or "?"),
-            ui.amber, indent="",
+    members = card["members"]
+    while True:  # outer loop: re-rendered after `n` renumbered the files
+        rows = [m["row"] for m in members]
+        first = rows[0]
+        kind = (
+            "suspicious"
+            if any(m["card_kind"] == "suspicious" for m in members)
+            else "nohit"
         )
-        box.plain("flagged: " + " · ".join(r["suspect"]), ui.dim)
-    if guess:
-        box.plain(
-            "g) guess: " + ui.clean(lib_rel(guess, roots)) + "  [unverified]",
-            ui.amber, indent="",
-        )
+        mk = media_kind(first)
+        guesses = [m["guess"] for m in members if m["guess"]]
+        basename = os.path.basename(first["source"])
+        multi = len(rows) > 1
+        sources = [r["source"] for r in rows]
+        # `n` exists only for numbered movie cards ("Yakari 1.mkv" class):
+        # the siblings renumber alongside the card's own file. Siblings
+        # already picked or renumbered from another card are left alone.
+        pool_by_src = {o["source"]: o for o in num_pool}
+        sib = [
+            s
+            for s in (first.get("num_siblings") or [])
+            if s not in sources
+            and not pool_by_src.get(s, {}).get("consumed")
+            and not pool_by_src.get(s, {}).get("drop_card")
+        ]
+        numbered = kind == "nohit" and mk == "movie" and bool(sib)
 
-    # Research before flush: the tty-only spinner prints ahead of the frame
-    # and erases itself, so piped/harness output never sees it at all.
-    if sys.stdout.isatty():
-        print(ui.dim("searching providers …"), end="", flush=True)
-    q = suspicious_queries(r["basename"])
-    cands, failed = search_candidates(
-        q, media_kind, lane["episode_api"],
-        tvmaze_fallback=(media_kind == "series"),
-    )
-    if sys.stdout.isatty():
-        print("\r\033[2K", end="", flush=True)
-    if failed:
-        eprint(
-            "   note: a provider search failed (network?) —"
-            " candidates may be incomplete"
-        )
-    if cands:
-        for i, c in enumerate(cands, 1):
-            # fmt_cand indents for the old free-standing list; the card rows
-            # all share Box.plain's indent.
-            box.plain(
-                ui.clean(fmt_cand(i, c)).lstrip(),
-                ui.green if c["score"] >= 0.8 else ui.amber,
+        # Title: series cards show the parsed series + file count; a
+        # numbered movie card announces its siblings.
+        if multi:
+            series = (first.get("parsed") or {}).get("series") or os.path.basename(
+                os.path.dirname(first["source"])
             )
-    else:
-        box.plain(ui.clean("(no research hits — i) type an id)"), ui.dim)
-    keys = []
-    if kind == "suspicious" and can_keep:
-        keys.append("k) keep mnamer's match")
-    keys.append("i) type an id")
-    keys.append("q) leave the rest")
-    box.plain("   ".join(keys), ui.dim)
-    box.flush()
+            title = f'series "{series}" · {len(rows)} files'
+        else:
+            title = f"{basename} + {len(sib)} siblings" if numbered else basename
+        box = Box(
+            ui,
+            f"FIX {idx}/{total} · {title}",
+            "suspicious" if kind == "suspicious" else "no hit",
+        )
 
-    opts = []
-    if cands:
-        opts.append(f"1-{len(cands)} = use match")
-    if kind == "suspicious" and can_keep:
-        opts.append("k = keep")
-    if guess:
-        opts.append("g = guess")
-    opts.append("Enter = leave in lane")
-    question = "pick [" + " · ".join(opts) + "]"
-    short_opts = []
-    if cands:
-        short_opts.append(f"1-{len(cands)}")
-    if kind == "suspicious" and can_keep:
-        short_opts.append("k")
-    if guess:
-        short_opts.append("g")
-    short_opts.append("Enter")
-    short = "pick [" + "/".join(short_opts) + "]"
+        # First body line: the episode tokens mnamer parsed, or the
+        # movie verdict.
+        if multi:
 
-    while True:
-        ans = box.ask(question, short)
-        if ans is None:
-            return ("quit", None)
-        if cands and ans.isdigit() and 1 <= int(ans) <= len(cands):
-            cand = cands[int(ans) - 1]
-            try:
-                directive = pick_directive(cand, lane)
-            except Exception as exc:
-                print(ui.red(f"   [{ui.g['fail']} id-resolve] {basename}: {exc}"))
-                continue
-            dest = preview_directive(mnamer, lane["config"], r["source"], directive)
-            if not dest:
-                print(ui.red(
-                    f"   [{ui.g['fail']}] {directive[0]}={directive[1]} matched"
-                    " nothing — pick again"
-                ))
-                continue
-            print(ui.green(
-                f"   [{ui.g['ok']}] will move to {ui.clean(lib_rel(dest, roots))}"
-            ))
-            return ("pick", {
-                "rec": r,
-                "guess": False,
-                "cand": cand,
-                "label": f"{cand['title']} ({cand['year'] or '?'})",
-                "directive": directive,
-            })
-        if guess and ans == "g":
-            print(ui.green(
-                f"   [{ui.g['ok']}] will move to "
-                f"{ui.clean(lib_rel(guess, roots))}  [unverified]"
-            ))
-            return ("pick", {"rec": r, "guess": True, "label": "filename guess"})
-        if ans == "i":
-            while True:
-                raw = _ask(ui.bold("  id (e.g. 84261, tvdb-450094): "))
-                if raw is None:
-                    return ("quit", None)
-                parsed = parse_manual_id(raw, media_kind, lane["episode_api"])
-                if parsed[0] is None:
-                    print(ui.red(f"   [{ui.g['fail']}] {parsed[1]}"))
-                    continue
-                directive = parsed
-                dest = preview_directive(
-                    mnamer, lane["config"], r["source"], directive
+            def se(r):
+                p = r.get("parsed") or {}
+                s, e = p.get("season"), p.get("episode")
+                if s is not None and e is not None:
+                    return f"S{s:02d}E{e:02d}"
+                if e is not None:
+                    return f"S—E{e:02d}"  # bare-number file: season unknown
+                if s is not None:
+                    return f"S{s:02d}E—"
+                return None
+
+            shown = [t for t in (se(r) for r in rows) if t]
+            head = " · ".join(shown[:4])
+            if len(shown) > 4:
+                head += f" {ui.g['ell']} {len(shown) - 4} more"
+            box.plain(ui.clean(head), ui.dim, indent="")
+            unnamed = [os.path.basename(r["source"]) for r in rows if se(r) is None]
+            if unnamed:
+                box.plain("no episode number: " + ", ".join(unnamed), ui.dim)
+        elif mk == "movie":
+            box.plain("mnamer sees: movie (no S01E01 in the name)", ui.dim, indent="")
+        for m in members:
+            if m["card_kind"] == "suspicious":
+                mtitle, _ = matched_title(m["row"], roots)
+                box.plain(
+                    ui.g["collision"] + " mnamer matched: "
+                    + (mtitle or m["row"]["destination"] or "?"),
+                    ui.amber, indent="",
                 )
-                if not dest:
+                box.plain("flagged: " + " · ".join(m["row"]["suspect"]), ui.dim)
+        if guesses:
+            if multi:
+                box.plain(
+                    f"g) guess: {len(guesses)} files (unverified)",
+                    ui.amber, indent="",
+                )
+            else:
+                box.plain(
+                    "g) guess: " + ui.clean(lib_rel(guesses[0], roots))
+                    + "  [unverified]",
+                    ui.amber, indent="",
+                )
+
+        # Research before flush: the tty-only spinner prints ahead of the
+        # frame and erases itself, so piped/harness output never sees it.
+        if sys.stdout.isatty():
+            print(ui.dim("searching providers …"), end="", flush=True)
+        q = suspicious_queries(basename)
+        cands, failed = search_candidates(
+            q, mk, lane["episode_api"], tvmaze_fallback=(mk == "series"),
+        )
+        if sys.stdout.isatty():
+            print("\r\033[2K", end="", flush=True)
+        if failed:
+            eprint(
+                "   note: a provider search failed (network?) —"
+                " candidates may be incomplete"
+            )
+        if cands:
+            for i, c in enumerate(cands, 1):
+                # fmt_cand indents for the old free-standing list; the card
+                # rows all share Box.plain's indent.
+                box.plain(
+                    ui.clean(fmt_cand(i, c)).lstrip(),
+                    ui.green if c["score"] >= 0.8 else ui.amber,
+                )
+        else:
+            box.plain(ui.clean("(no research hits — i) type an id)"), ui.dim)
+
+        keys = []
+        if numbered:
+            keys.append(f"n) number these {len(sources) + len(sib)} files as episodes")
+        if kind == "suspicious" and can_keep:
+            keys.append("k) keep mnamer's match")
+        keys.append("i) type an id" + (" (movies only)" if mk == "movie" else ""))
+        keys.append("q) leave the rest")
+        box.plain("   ".join(keys), ui.dim)
+        box.flush()
+
+        def try_pick(directive, label):
+            """Preview the directive over ALL member sources; on success
+            return the pick (covered rows marked consumed), else print the
+            real failure reason and return None."""
+            outs = preview_directive(mnamer, lane["config"], sources, directive)
+            fits = [o for o in outs if o["dest"]]
+            if not fits:
+                why = explain_failure(lane, directive, outs) or _row_why(outs[0])
+                print(ui.red(
+                    f"   [{ui.g['fail']}] {directive[0]}={directive[1]}: "
+                    f"{ui.clean(why)} — pick again"
+                ))
+                return None
+            for row_r, o in zip(rows, outs):
+                if o["dest"]:
+                    row_r["consumed"] = True
+                else:
+                    why = explain_failure(lane, directive, [o]) or _row_why(o)
                     print(ui.red(
-                        f"   [{ui.g['fail']}] {directive[0]}={directive[1]}"
-                        " matched nothing — pick again"
+                        f"   [{ui.g['fail']}] {os.path.basename(o['source'])}: "
+                        f"{ui.clean(why)}"
+                    ))
+            dests = [o["dest"] for o in fits]
+            common = (
+                os.path.commonpath(dests)
+                if len(dests) > 1
+                else os.path.dirname(dests[0])
+            )
+            print(ui.green(
+                f"   [{ui.g['ok']}] {len(fits)} file(s) -> "
+                f"{ui.clean(lib_rel(common, roots))}"
+            ))
+            return {
+                "sources": [o["source"] for o in fits],
+                "guess": False,
+                "cand": None,
+                "label": label,
+                "directive": directive,
+            }
+
+        opts = []
+        if cands:
+            opts.append(f"1-{len(cands)} = use match")
+        if numbered:
+            opts.append("n = number")
+        if kind == "suspicious" and can_keep:
+            opts.append("k = keep")
+        if guesses:
+            opts.append("g = guess")
+        opts.append("Enter = leave in lane")
+        question = "pick [" + " · ".join(opts) + "]"
+        short_opts = []
+        if cands:
+            short_opts.append(f"1-{len(cands)}")
+        if numbered:
+            short_opts.append("n")
+        if kind == "suspicious" and can_keep:
+            short_opts.append("k")
+        if guesses:
+            short_opts.append("g")
+        short_opts.append("Enter")
+        short = "pick [" + "/".join(short_opts) + "]"
+
+        while True:
+            ans = box.ask(question, short)
+            if ans is None:
+                return ("quit", None)
+            if cands and ans.isdigit() and 1 <= int(ans) <= len(cands):
+                cand = cands[int(ans) - 1]
+                try:
+                    directive = pick_directive(cand, lane)
+                except Exception as exc:
+                    print(ui.red(
+                        f"   [{ui.g['fail']} id-resolve] {basename}: {exc}"
                     ))
                     continue
-                print(ui.green(
-                    f"   [{ui.g['ok']}] will move to "
-                    f"{ui.clean(lib_rel(dest, roots))}"
-                ))
+                pick = try_pick(
+                    directive, f"{cand['title']} ({cand['year'] or '?'})"
+                )
+                if pick:
+                    pick["cand"] = cand
+                    return ("pick", pick)
+                continue
+            if guesses and ans == "g":
+                gsources = [m["row"]["source"] for m in members if m["guess"]]
+                if len(gsources) == 1:
+                    print(ui.green(
+                        f"   [{ui.g['ok']}] will move to "
+                        f"{ui.clean(lib_rel(guesses[0], roots))}  [unverified]"
+                    ))
+                else:
+                    print(ui.green(
+                        f"   [{ui.g['ok']}] {len(gsources)} file(s) -> guessed"
+                        " names  [unverified]"
+                    ))
+                for m in members:
+                    if m["guess"]:
+                        m["row"]["consumed"] = True
                 return ("pick", {
-                    "rec": r,
-                    "guess": False,
+                    "sources": gsources,
+                    "guess": True,
                     "cand": None,
-                    "label": f"typed {directive[0]}={directive[1]}",
-                    "directive": directive,
+                    "label": "filename guess",
+                    "directive": None,
                 })
-        if ans == "q":
-            return ("quit", None)
-        if kind == "suspicious" and can_keep and ans == "k":
-            print(ui.green(
-                f"   [{ui.g['ok']}] keeping mnamer's match — rides the bulk"
-            ))
-            return ("keep", None)
-        return ("leave", None)  # Enter / anything else: leave in the lane
+            if ans == "i":
+                while True:
+                    raw = _ask(ui.bold("  id (e.g. 84261, tvdb-450094): "))
+                    if raw is None:
+                        return ("quit", None)
+                    if not raw:
+                        break  # empty id: back to the card prompt
+                    parsed_id = parse_manual_id(raw, mk, lane["episode_api"])
+                    if parsed_id[0] is None:
+                        hint = parsed_id[1]
+                        if numbered and mk == "movie":
+                            hint += " — or answer n to number the files"
+                        print(ui.red(f"   [{ui.g['fail']}] {hint}"))
+                        continue
+                    directive = parsed_id
+                    print(ui.dim(f"   read as {directive[0]} {directive[1]}"))
+                    pick = try_pick(
+                        directive, f"typed {directive[0]}={directive[1]}"
+                    )
+                    if pick:
+                        return ("pick", pick)
+                continue
+            if numbered and ans == "n":
+                pairs = renumber_group(sources + sib, ui)
+                if not pairs:
+                    continue
+                old2new = dict(pairs)
+                new_sources = [new for _old, new in pairs]
+                # Re-read the renamed files: the card continues as a series
+                # card over the fresh names.
+                fresh, _t = parse_mnamer_output(
+                    run_mnamer_test(mnamer, lane["config"], new_sources)
+                )
+                fill_sources(fresh, lane["dir"])
+                if not fresh or any(media_kind(f) == "movie" for f in fresh):
+                    # Nothing is dropped: every affected row keeps its own
+                    # card and its leftover count, pointing at the new name.
+                    for r in [*rows, *num_pool]:
+                        if r.get("source") in old2new:
+                            r["source"] = old2new[r["source"]]
+                            r.pop("num_siblings", None)  # old-name siblings
+                    print(ui.red(
+                        "   [✗] mnamer still sees movie-typed files —"
+                        " left in the lane"
+                    ))
+                    return ("leave", None)
+                # The siblings' own cards are skipped: their files now live
+                # (renamed) on THIS card.
+                mine = {id(r) for r in rows}
+                for other in num_pool:
+                    if id(other) not in mine and other.get("source") in old2new:
+                        other["drop_card"] = True
+                # In place: lane_flow counts leftovers through card["members"].
+                members[:] = [
+                    {"row": f, "card_kind": "nohit", "guess": None}
+                    for f in fresh
+                ]
+                break  # re-render the card
+            if ans == "q":
+                return ("quit", None)
+            if kind == "suspicious" and can_keep and ans == "k":
+                print(ui.green(
+                    f"   [{ui.g['ok']}] keeping mnamer's match — rides the bulk"
+                ))
+                kept = [
+                    m["row"] for m in members if m["card_kind"] == "suspicious"
+                ]
+                for r in kept:
+                    r["consumed"] = True
+                return ("keep", kept)
+            return ("leave", None)  # Enter / anything else: leave in the lane
 
 
 def lane_flow(lane, mnamer, ui, bulk=True, no_prompt=False, suggest=True):
-    """Overview table + per-file fix cards + ONE plan-confirm exec round.
+    """Overview table + fix cards + ONE plan-confirm exec round.
 
     One flow for every verb: mnamer's own --test pass (safe config) plus
     an always-on guess pass (no_guess=false config) feed ONE framed table
     — CONFIRMED / SUSPICIOUS / GUESSED / UNMATCHED / COLLISION / SKIPPED,
     with card i/n tags on the sections whose rows get cards — then ONE
-    framed fix card per file that needs a decision: mnamer's match
-    flagged by flag_suspicious (no_guess guards only zero-hit files), or
-    a no-hit file (its filename guess is the card's `g` answer). Cards
-    answer 1-n = researched match · g = guess · i = typed id · k = keep
-    mnamer's match · Enter = leave in lane · q = leave the rest; every
-    non-guess pick is resolved and --test-previewed at pick time.
+    framed fix card per decision (a single file, or every episode of one
+    series that needs one): mnamer's match flagged by flag_suspicious
+    (no_guess guards only zero-hit files), or a no-hit file (its filename
+    guess is the card's `g` answer). Cards answer 1-n = researched
+    match · g = guess · i = typed id · n = number · k = keep mnamer's
+    match · Enter = leave in lane · q = leave the rest; every non-guess
+    pick is resolved and --test-previewed at pick time, series picks over
+    ALL their files in one call.
     Everything accepted then moves in ONE plan round: overview (bulk=True)
     runs the confirmed rows in one mnamer call over EXPLICIT sources —
     never the lane dir (left-behind card rows must not be swept back in,
     and a target-less mnamer scans the CWD) — plus the picked fixes via
-    per-file mnamer --id-* runs; review (bulk=False) never touches
-    confirmed rows, only picks move. no-overwrite guards collisions in
-    every case. --no-prompt: table + would-import summary only, nothing
-    moves, no questions. Return codes: 0 = ran (or nothing to do) ·
-    3 = declined at the final prompt · 1 = mnamer failure.
+    per-pick mnamer --id-* runs (one run per pick, all its files); review
+    (bulk=False) never touches confirmed rows, only picks move.
+    no-overwrite guards collisions in every case. --no-prompt: table +
+    would-import summary only, nothing moves, no questions. Return codes:
+    0 = ran (or nothing to do) · 3 = declined at the final prompt ·
+    1 = mnamer failure.
     """
     d = lane["dir"]
     if not os.path.isdir(d):
@@ -1070,13 +1579,36 @@ def lane_flow(lane, mnamer, ui, bulk=True, no_prompt=False, suggest=True):
     unmatched_rest = [r for r in unmatched if r["basename"] not in guess_dest]
     skipped_rest = [r for r in skipped if r["basename"] not in guess_dest]
 
-    cards = (
+    # Decision cards: episodes of one series share ONE card (one id, one
+    # preview, one mnamer run); movie rows stay one-per-file.
+    rows = (
         [("suspicious", r, None) for r in suspicious]
         + [("nohit", r, guess_dest[r["basename"]]) for r in guessed]
         + [("nohit", r, None) for r in unmatched_rest]
         + [("nohit", r, None) for r in skipped_rest]
     )
+    cards = group_cards(rows, d)
     total_cards = len(cards)
+
+    # Numbering pool: movie-typed no-hit rows with a trailing number in
+    # the name ("Yakari 01.mkv" class) — the card's `n` answer renumbers
+    # them (plus same-stem siblings in the same directory) into SxxExx
+    # episode names.
+    num_pool = []
+    for kind_r, r, _g in rows:
+        if kind_r != "nohit" or media_kind(r) != "movie":
+            continue
+        stem = numbered_stem(r["source"])
+        if not stem:
+            continue
+        r["num_stem"] = (os.path.dirname(r["source"]), stem.lower())
+        num_pool.append(r)
+    for r in num_pool:
+        r["num_siblings"] = [
+            o["source"]
+            for o in num_pool
+            if o is not r and o["num_stem"] == r["num_stem"]
+        ]
 
     # Destinations displayed relative to their common root (the library)
     # — absolute store paths would eat the whole line.
@@ -1099,22 +1631,26 @@ def lane_flow(lane, mnamer, ui, bulk=True, no_prompt=False, suggest=True):
             return path
         return path if relp.startswith("..") else relp
 
-    def card_tag(start, n):
-        if not n or not total_cards:
-            return None
-        end = start + n - 1
-        rng = str(start) if n == 1 else f"{start}–{end}"
-        return f"{'card' if n == 1 else 'cards'} {rng}/{total_cards}"
-
     box = Box(ui, f"{lane['name'].upper()} · {d}", before)
-    c1 = 1
-    tag_susp = card_tag(c1, len(suspicious))
-    c1 += len(suspicious)
-    tag_guess = card_tag(c1, len(guessed))
-    c1 += len(guessed)
-    tag_unm = card_tag(c1, len(unmatched_rest))
-    c1 += len(unmatched_rest)
-    tag_skip = card_tag(c1, len(skipped_rest))
+
+    # Section tags show CARD indices — sections' rows can share one
+    # series card, so map each row to its card number first.
+    row_card_no = {}
+    for ci, card in enumerate(cards, 1):
+        for m in card["members"]:
+            row_card_no[id(m["row"])] = ci
+
+    def card_tag_for(row_list):
+        nos = sorted({row_card_no[id(r)] for r in row_list if id(r) in row_card_no})
+        if not nos or not total_cards:
+            return None
+        rng = str(nos[0]) if len(nos) == 1 else f"{nos[0]}–{nos[-1]}"
+        return f"{'card' if len(nos) == 1 else 'cards'} {rng}/{total_cards}"
+
+    tag_susp = card_tag_for(suspicious)
+    tag_guess = card_tag_for(guessed)
+    tag_unm = card_tag_for(unmatched_rest)
+    tag_skip = card_tag_for(skipped_rest)
 
     if bulk_rows:
         head = (
@@ -1192,8 +1728,13 @@ def lane_flow(lane, mnamer, ui, bulk=True, no_prompt=False, suggest=True):
         parts = []
         if bulk_rows:
             parts.append(f"{len(bulk_rows)} confirmed")
-        if total_cards:
-            parts.append(f"{total_cards} to pick")
+        # Cards can hold a whole series — "to pick" stays a FILE count.
+        card_files = sum(len(c["members"]) for c in cards)
+        if card_files:
+            parts.append(
+                f"{card_files} to pick"
+                + ("" if card_files == total_cards else f" ({total_cards} cards)")
+            )
         if parts:
             print(ui.dim(ui.clean("   would import: " + " · ".join(parts))))
         else:
@@ -1205,15 +1746,17 @@ def lane_flow(lane, mnamer, ui, bulk=True, no_prompt=False, suggest=True):
         return 0
 
     picks, keeps = [], []
-    for i, (kind, r, guess) in enumerate(cards, 1):
-        res, pick = fix_card(
-            lane, mnamer, ui, kind, r, i, total_cards,
-            guess=guess, can_keep=bulk,
+    for i, card in enumerate(cards, 1):
+        if all(m["row"].get("drop_card") for m in card["members"]):
+            continue  # its files were renumbered into another card
+        res, payload = fix_card(
+            lane, mnamer, ui, card, i, total_cards,
+            can_keep=bulk, num_pool=num_pool,
         )
         if res == "pick":
-            picks.append(pick)
+            picks.append(payload)
         elif res == "keep":
-            keeps.append(r)
+            keeps.extend(payload)
         elif res == "quit":
             break
     bulk_rows = bulk_rows + keeps
@@ -1225,7 +1768,8 @@ def lane_flow(lane, mnamer, ui, bulk=True, no_prompt=False, suggest=True):
         )))
         return 0
 
-    plan_box = Box(ui, "IMPORT PLAN", len(plan_rows) + len(picks))
+    n_pick_files = sum(len(p["sources"]) for p in picks)
+    plan_box = Box(ui, "IMPORT PLAN", len(plan_rows) + n_pick_files)
     if plan_rows:
         plan_box.section(
             "confirmed", ui.green, f"{len(plan_rows)} confirmed — as listed above"
@@ -1233,15 +1777,25 @@ def lane_flow(lane, mnamer, ui, bulk=True, no_prompt=False, suggest=True):
     if picks:
         plan_box.section("pick", ui.amber, f"{len(picks)} fixed by you")
         for p in picks:
-            plan_box.sub(
-                f"{os.path.basename(p['rec']['source'])} ← {p['label']}", ui.amber
-            )
-    left = total_cards - len(picks) - len(keeps)
+            if len(p["sources"]) > 1:
+                plan_box.sub(f"{p['label']} · {len(p['sources'])} files", ui.amber)
+            else:
+                plan_box.sub(
+                    f"{os.path.basename(p['sources'][0])} ← {p['label']}", ui.amber
+                )
+    # Files a decision still covers: neither picked, kept, nor swept away
+    # by a renumber (drop_card rows live under their new names elsewhere).
+    left = sum(
+        1
+        for c in cards
+        for m in c["members"]
+        if not m["row"].get("drop_card") and not m["row"].get("consumed")
+    )
     if left:
         plan_box.section("nomatch", ui.dim, f"{left} left in the lane")
     plan_box.flush()
 
-    n = len(plan_rows) + len(picks)
+    n = len(plan_rows) + n_pick_files
     question = (
         f"import these {n} files? [y/N]"
         if bulk
@@ -1266,7 +1820,7 @@ def lane_flow(lane, mnamer, ui, bulk=True, no_prompt=False, suggest=True):
         if proc.returncode != 0:
             eprint(f"   mnamer exited {proc.returncode}: {proc.stderr.strip()[:300]}")
             rc_bulk = 1
-    ok, n_picks = run_picks(lane, mnamer, picks, ui)
+    ok_files, total_files = run_picks(lane, mnamer, picks, ui)
     if bulk:
         after = count_mask(d)
         print(
@@ -1280,18 +1834,25 @@ def lane_flow(lane, mnamer, ui, bulk=True, no_prompt=False, suggest=True):
             )))
     else:
         print(
-            f"done: {ok}/{n_picks} applied — leftovers stay in the lane;"
-            " re-run overview for the rest"
+            f"done: {ok_files}/{total_files} applied — leftovers stay in"
+            " the lane; re-run overview for the rest"
         )
-    return 1 if (rc_bulk or ok < n_picks) else 0
+    return 1 if (rc_bulk or ok_files < total_files) else 0
+
+
 def run_picks(lane, mnamer, picks, ui):
-    """Execute picks without asking. Returns (ok, total).
+    """Execute picks without asking. Returns (ok_files, total_files).
 
     Card picks carry a directive resolved + previewed at pick time
-    (fix_card) — the previewed move IS the executed one. The bare-candidate
-    branch below stays as the fallback and resolves here."""
+    (fix_card) — the previewed move IS the executed one: ONE mnamer run
+    per pick over ALL its sources. The bare-candidate branch stays as the
+    fallback and resolves here. mnamer exits 0 even for skipped files, so
+    success is measured on disk: a source that still exists did not move."""
     ok = 0
+    total = 0
     for p in picks:
+        sources = p["sources"]
+        total += len(sources)
         if p.get("directive"):
             flag, prov_id = p["directive"]
             argv = [
@@ -1302,7 +1863,7 @@ def run_picks(lane, mnamer, picks, ui):
                 flag,
                 str(prov_id),
                 "--",
-                p["rec"]["source"],
+                *sources,
             ]
         elif p["guess"]:
             argv = [
@@ -1311,7 +1872,7 @@ def run_picks(lane, mnamer, picks, ui):
                 lane["guess_config"],
                 "--no-style",
                 "--",
-                p["rec"]["source"],
+                *sources,
             ]
         else:
             c = p["cand"]
@@ -1321,7 +1882,11 @@ def run_picks(lane, mnamer, picks, ui):
             try:
                 flag, prov_id = pick_directive(c, lane)
             except Exception as exc:
-                print(ui.red(f"   [{ui.g['fail']} id-resolve] {p['rec']['basename']}: {exc}"))
+                print(ui.red(
+                    f"   [{ui.g['fail']} id-resolve]"
+                    f" {os.path.basename(sources[0])} (+{len(sources) - 1} more):"
+                    f" {exc}"
+                ))
                 continue
             argv = [
                 mnamer,
@@ -1331,26 +1896,38 @@ def run_picks(lane, mnamer, picks, ui):
                 flag,
                 str(prov_id),
                 "--",
-                p["rec"]["source"],
+                *sources,
             ]
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=900)
-        if proc.returncode == 0:
-            ok += 1
-            print(ui.green(f"   [{ui.g['ok']}] {p['rec']['basename']} <- {p['label']}"))
-        else:
-            print(ui.red(f"   [{ui.g['fail']} rc={proc.returncode}] {p['rec']['basename']} <- {p['label']}"))
-    return ok, len(picks)
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=max(900, 60 * len(sources)),
+        )
+        moved = [s for s in sources if not os.path.exists(s)]
+        ok += len(moved)
+        if moved:
+            print(ui.green(
+                f"   [{ui.g['ok']}] {p['label']}: {len(moved)}/{len(sources)} moved"
+            ))
+        for s in sources:
+            if s not in moved:
+                print(ui.red(
+                    f"   [{ui.g['fail']}] {os.path.basename(s)}: did not move"
+                ))
+    return ok, total
 
 
 def main():
     ap = argparse.ArgumentParser(
         prog="mnamer-tools",
-        description="Lane overview table + one fix card per file that needs"
-        " a decision (1-n researched match, g = filename guess, i = typed"
-        " id, k = keep mnamer's match, Enter = leave in lane, q = leave the"
+        description="Lane overview table + one fix card per decision (a"
+        " single file or every episode of one series; 1-n researched"
+        " match, g = filename guess, i = typed id, n = number files,"
+        " k = keep mnamer's match, Enter = leave in lane, q = leave the"
         " rest), executed through mnamer --id-* directives and — overview"
-        " mode — one bulk import of the confirmed rows (never moves files"
-        " itself).",
+        " mode — one bulk import of the confirmed rows (the script itself"
+        " only renames, via the card's n answer, inside the lane).",
     )
     ap.add_argument("--mnamer", required=True, help="mnamer executable path")
     ap.add_argument(
