@@ -196,14 +196,20 @@ let
       or every episode of one series that needs one (mnamer's match looks
       suspicious, no provider hit with a filename guess, no hit at all):
       researched top-3 matches, g = the filename guess, i = a typed id,
-      n = number "Yakari 01"-style files into SxxExx episode names,
-      k = keep mnamer's match, Enter = leave in the lane, q = leave the
-      rest. Series picks preview and move ALL their episodes in ONE
-      mnamer run. Every pick is --test-previewed before it counts. ONE
-      y/N imports the confirmed rows + your picks; review never imports
-      confirmed rows — only your picks move. Guesses move a file only
-      when its card is answered g. The raw escape hatch is the bare
-      mnamer binary (--id-* directives, one file per invocation).
+      n = number "Yakari 01"-style files into SxxExx episode names (also
+      season-less episode files: you pick the season, the file's own
+      number stays the episode; mnamer's name match on the new names is
+      then SHOWN on the card — k accepts it, a candidate or typed id pins
+      the right show), k = keep mnamer's match, Enter = leave in the lane,
+      q = leave the rest. Series picks preview and move ALL their episodes
+      in ONE mnamer run. Every pick is --test-previewed before it counts.
+      ONE y/N imports the confirmed rows + your picks; review never
+      imports confirmed rows — only your picks move. Guesses move a file
+      only when its card is answered g. mnamer 2.6.0 crashes on some file
+      and folder names (its parser rejects language codes guessit reads
+      out of the path); such files get a card that names the cause and
+      the fix instead of a dead id prompt. The raw escape hatch is the
+      bare mnamer binary (--id-* directives, one file per invocation).
 
         --no-prompt   overview only: table + would-import summary, move
                       nothing, ask nothing

@@ -13,10 +13,20 @@
 # one id, one preview, one mnamer run. Cards research rename suggestions
 # via direct TMDb/TvMaze queries (language=de, ae/ue/oe<->ä/ü/ö, und/and,
 # loose variants — the known scene-name failure class) and execute PICKED
-# renames through mnamer's --id-* directives. `n` on a numbered movie card
-# ("Yakari 01.mkv" class) renames the siblings into SxxExx episode names —
-# the ONE place this script touches files itself, always inside the lane,
-# with a build-then-rename collision check and rollback. Everything else
+# renames through mnamer's --id-* directives. `n` renames files into
+# SxxExx episode names — numbered movie cards ("Yakari 01.mkv" class,
+# season + first-episode prompts) and season-less episode files
+# ("Yakari 01 <title>.avi", one season prompt, own numbers kept) — the
+# ONE place this script renames files, always inside the lane, with a
+# build-then-rename collision check and rollback. mnamer's name match on
+# the new names is then SHOWN on the card and rides the bulk only on an
+# explicit `k`: its search falls through to near-homographs ("Yakari" ->
+# "Màkari") that no title similarity separates. The only other file the
+# script ever creates is an empty transient probe used to tell whether a
+# FOLDER name alone triggers mnamer's parse crash (removed immediately).
+# When mnamer 2.6.0 crashes (see mnamer_crashed) the lane is rescanned
+# file-by-file, honouring mnamer's ignore list, and each crashing file
+# gets a card naming the cause and the fix. Everything else
 # is applied by mnamer, which enforces all formatting, destination and
 # no-overwrite rules. Overview mode additionally imports the confirmed
 # rows in one bulk run after the final y/N; review mode never touches
@@ -342,9 +352,10 @@ def _parse_params(lines):
     2026-11-29); parse that per line, with a tolerant whole-blob fallback
     should a future version print a single dict repr instead. Never
     ast.literal_eval — the block is display output, not data. Episodes
-    carry series/season/episode, movies carry name — absent fields stay
-    None."""
-    out = {"series": None, "name": None, "season": None, "episode": None}
+    carry series/season/episode, movies carry name, dated names carry
+    date — absent fields stay None."""
+    out = {"series": None, "name": None, "season": None, "episode": None,
+           "date": None}
     kv = {}
     for line in lines:
         m = re.match(r"^\s*-\s*([\w ]+?)\s*=\s*(.*)$", line)
@@ -360,6 +371,7 @@ def _parse_params(lines):
 
     out["series"] = grab("series")
     out["name"] = grab("name")
+    out["date"] = grab("date")
     for key in ("season", "episode"):
         v = grab(key)
         if v and v.isdigit():
@@ -481,6 +493,94 @@ def run_mnamer_test(mnamer, config, target, verbose=True, extra=None):
     if proc.returncode != 0 and not proc.stdout.strip():
         eprint(f"  mnamer exited {proc.returncode}: {proc.stderr.strip()[:300]}")
     return proc.stdout
+
+
+def mnamer_crashed(text):
+    """True when mnamer aborted with its crash report.
+
+    Upstream 2.6.0 bug (probed live 2026-11-30): Target._parse assigns
+    guessit's `language` unguarded, and mnamer's Language.parse rejects
+    codes it doesn't know ("und", "sam", ...). guessit reads the WHOLE
+    path, so whether it fires depends on file AND folder names —
+    "Yakari 01 Yakari und Grosser Adler.avi" crashes (read as title,
+    episode, episode-title, language "und"), "Tom und Jerry.avi" does
+    not, and a neutral file inside a folder named "…und…" crashes on the
+    folder alone. Targets are all parsed up front, so a crash aborts the
+    whole run before any file is processed."""
+    return "CRASH REPORT BEGIN" in text
+
+
+def lane_ignore(config_path):
+    """The lane config's `ignore` regexes — mnamer drops matching paths
+    (full absolute path, case-insensitive: utils.filter_blacklist), so a
+    crash recovery must drop them too or it would card files mnamer never
+    meant to see (the main lane ignores the whole kinder subtree)."""
+    try:
+        with open(config_path, encoding="utf-8") as fh:
+            return [p for p in json.load(fh).get("ignore", []) if p]
+    except Exception:
+        return []
+
+
+def is_ignored(path, patterns):
+    return any(re.search(p, str(path), re.IGNORECASE) for p in patterns)
+
+
+def folder_triggers_crash(mnamer, dirp):
+    """True when mnamer's parse crash comes from the FOLDER name alone: a
+    neutral-named probe file created inside it crashes too. The probe is
+    an empty file that exists only for this call (always removed)."""
+    probe = os.path.join(dirp, "zz-crash-probe.mkv")
+    try:
+        with open(probe, "w"):
+            pass
+        out = subprocess.run(
+            [mnamer, "--config-ignore", "--test", "--batch", "--no-style",
+             "--", probe],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        try:
+            os.remove(probe)
+        except OSError:
+            pass
+    return mnamer_crashed(out)
+
+
+def _crash_record(path):
+    """Synthetic unmatched record for a file mnamer crashed parsing. The
+    series/number guess comes from the filename, so the card's `n` answer
+    can still renumber it. No id or pick can ever work on such a file —
+    every mnamer call on it crashes — renaming is the only fix."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    m = _FIRST_NUM.search(stem)
+    ep = None
+    if m:
+        digits = m.group(0).strip(" ._-\t")
+        if digits.isdigit():
+            ep = int(digits)
+    return {
+        "basename": os.path.basename(path),
+        "size": None,
+        "source": path,
+        "media": "",  # unknown — rides as series-kind
+        "status": "unmatched",
+        "destination": None,
+        "reason": "mnamer crashed parsing this file",
+        "crashed": True,
+        "crash_folder": None,  # set when the folder name is the trigger
+        "parsed": {
+            "series": _first_num_prefix(stem),
+            "name": None,
+            "season": None,
+            "episode": ep,
+            "date": None,
+        },
+    }
 
 
 # ------------------------------------------------------------ suggestions
@@ -899,11 +999,11 @@ def preview_directive(mnamer, config, sources, directive):
     source mnamer never mentions gets status "missing". The id+test combo
     is live-verified against mnamer 2.6.0 (2026-11-27)."""
     flag, ident = directive
-    recs, _ = parse_mnamer_output(
-        run_mnamer_test(
-            mnamer, config, sources, verbose=True, extra=[flag, str(ident)]
-        )
+    raw = run_mnamer_test(
+        mnamer, config, sources, verbose=True, extra=[flag, str(ident)]
     )
+    recs, _ = parse_mnamer_output(raw)
+    crashed = mnamer_crashed(raw)
     by_src = {}
     by_base = {}
     for r in recs:
@@ -923,7 +1023,7 @@ def preview_directive(mnamer, config, sources, directive):
             out.append({
                 "source": src,
                 "dest": None,
-                "status": "missing",
+                "status": "crashed" if crashed else "missing",
                 "reason": None,
                 "parsed": None,
             })
@@ -959,6 +1059,11 @@ def media_kind(r):
 
 def _row_why(row):
     """Per-row failure reason for a preview miss (human-readable)."""
+    if row["status"] == "crashed":
+        return (
+            "mnamer crashed parsing this file (upstream parse bug) —"
+            " answer n to rename it, or fix the name"
+        )
     if row["status"] == "collision":
         return "already in the library (destination exists)"
     if row["status"] == "missing":
@@ -1023,6 +1128,41 @@ def group_cards(rows, lane_dir):
     return cards
 
 
+def _rename_all(renames, ui):
+    """Apply (old, new) rename pairs: refuse on any existing or colliding
+    target (nothing renamed), rename with rollback. True on success."""
+    blocked = next((dst for _s, dst in renames if os.path.exists(dst)), None)
+    names = [dst for _s, dst in renames]
+    if len(set(names)) != len(names) or blocked:
+        print(ui.red(
+            "   [✗] target already exists: "
+            + ui.clean(blocked or names[0])
+            + " — nothing renamed"
+        ))
+        return False
+    done = []
+    try:
+        for src, dst in renames:
+            os.rename(src, dst)
+            done.append(dst)
+    except OSError as exc:
+        for i, dst in enumerate(done):
+            try:
+                os.rename(dst, renames[i][0])
+            except OSError:
+                pass
+        print(ui.red(f"   [✗] rename failed ({exc}) — rolled back"))
+        return False
+    if done:
+        span = (
+            f"{os.path.basename(done[0])} {ui.g['ell']} {os.path.basename(done[-1])}"
+            if len(done) > 1
+            else os.path.basename(done[0])
+        )
+        print(ui.green(f"   [{ui.g['ok']}] renamed in the lane: {ui.clean(span)}"))
+    return True
+
+
 def renumber_group(sources, ui):
     """Rename numbered sibling files in the lane to SxxExx episode names.
 
@@ -1065,36 +1205,98 @@ def renumber_group(sources, ui):
         if dst != src:
             renames.append((src, dst))
         ep_i += 1
-    new_names = [dst for _s, dst in targets]
-    blocked = next((dst for _s, dst in renames if os.path.exists(dst)), None)
-    if len(set(new_names)) != len(new_names) or blocked:
+    if not _rename_all(renames, ui):
+        return None
+    return targets
+
+
+# First STANDALONE 1-3 digit token ("Yakari 01 Yakari und Grosser Adler"):
+# the number mnamer parsed mid-name, used to split off a series prefix.
+_FIRST_NUM = re.compile(r"(?:^|[\s._-])\d{1,3}(?:[\s._-]|$)")
+_HOSTILE = re.compile(r'[\\/:*?"<>|]')
+
+
+def _first_num_prefix(stem):
+    """Stem prefix before its first standalone number, or None.
+    "Yakari 01 Yakari und Grosser Adler" -> "Yakari"."""
+    m = _FIRST_NUM.search(stem)
+    if not m or not stem[: m.start()].strip(" ._-"):
+        return None
+    return stem[: m.start()].rstrip(" ._-")
+
+
+def renumber_episodes(rows, ui):
+    """Rename season-less episode files to SxxExx names.
+
+    "Yakari 01 Yakari und Grosser Adler.avi" class: mnamer parsed a number
+    but no season. ONE season prompt; each file's parsed number stays its
+    episode number; stem = mnamer's parsed series (fallback: the filename
+    prefix before the number). Rows that already carry a season, or whose
+    number/stem cannot be derived, are left as-is. Returns the (old, new)
+    pairs for every handled row — renamed or not — or None when the user
+    backed out or nothing was numberable."""
+    season_raw = _ask(ui.bold("  season [1]: "))
+    if season_raw is None:
+        return None
+    season_raw = season_raw or "1"
+    if not season_raw.isdigit():
+        print(ui.red("   [✗] season must be a number — nothing renamed"))
+        return None
+    season_i = int(season_raw)
+
+    todo, skipped = [], []
+    for r in rows:
+        p = r.get("parsed") or {}
+        if p.get("season") is not None:
+            skipped.append(r)  # already placeable — left untouched
+            continue
+        ep = p.get("episode")
+        stem = p.get("series")
+        if stem:
+            stem = _HOSTILE.sub("", stem).strip(" ._-")
+        if not stem:
+            stem = _first_num_prefix(
+                os.path.splitext(os.path.basename(r["source"]))[0]
+            )
+        if ep is None or not stem:
+            skipped.append(r)
+            continue
+        ext = os.path.splitext(r["source"])[1]
+        dst = os.path.join(
+            os.path.dirname(r["source"]), f"{stem}.S{season_i:02d}E{ep:02d}{ext}"
+        )
+        todo.append((r["source"], dst, ep))
+    if not todo:
+        print(ui.red("   [✗] no numberable files — nothing renamed"))
+        return None
+    clash = {}
+    for s, d, _e in todo:
+        clash.setdefault(d, []).append(s)
+    dup = next(((d, srcs) for d, srcs in clash.items() if len(srcs) > 1), None)
+    if dup:
+        # Two files carry the same parsed number — say so instead of the
+        # generic target-exists refusal (which would look like a stale file).
         print(ui.red(
-            "   [✗] target already exists: "
-            + ui.clean(blocked or new_names[0])
-            + " — nothing renamed"
+            "   [✗] two files would become "
+            + ui.clean(os.path.basename(dup[0]))
+            + ": "
+            + ui.clean(", ".join(os.path.basename(s) for s in dup[1]))
+            + " — same episode number; rename one of them by hand"
         ))
         return None
-    done = []
-    try:
-        for src, dst in renames:
-            os.rename(src, dst)
-            done.append(dst)
-    except OSError as exc:
-        for i, dst in enumerate(done):
-            try:
-                os.rename(dst, renames[i][0])
-            except OSError:
-                pass
-        print(ui.red(f"   [✗] rename failed ({exc}) — rolled back"))
+    todo.sort(key=lambda t: (t[2], t[0]))
+    if skipped:
+        print(ui.dim(ui.clean(
+            "   left as-is: "
+            + ", ".join(os.path.basename(r["source"]) for r in skipped)
+        )))
+    print(ui.dim(ui.clean(
+        "   order: " + ", ".join(os.path.basename(s) for s, _d, _e in todo)
+    )))
+    renames = [(s, d) for s, d, _e in todo if d != s]
+    if not _rename_all(renames, ui):
         return None
-    if done:
-        span = (
-            f"{os.path.basename(done[0])} {ui.g['ell']} {os.path.basename(done[-1])}"
-            if len(done) > 1
-            else os.path.basename(done[0])
-        )
-        print(ui.green(f"   [{ui.g['ok']}] renamed in the lane: {ui.clean(span)}"))
-    return targets
+    return [(s, d) for s, d, _e in todo]
 
 
 def explain_failure(lane, directive, rows):
@@ -1151,31 +1353,73 @@ def explain_failure(lane, directive, rows):
     # TVMaze names an episode's number `number` (no `episode` key) — the
     # same field mnamer's own TvMaze provider reads.
     have = {(e.get("season"), e.get("number")) for e in eps}
+    by_number = {}
+    for ep in eps:
+        if ep.get("number") is not None:
+            by_number.setdefault(ep["number"], ep)
     for r in rows:
-        if r["status"] == "collision":
+        if r["status"] in ("collision", "crashed"):
             continue
         p = r.get("parsed") or {}
         s, e = p.get("season"), p.get("episode")
-        if s is None or e is None:
-            return (
-                os.path.basename(r["source"])
-                + ": no SxxExx in the name, so mnamer cannot place it"
+        if s is not None and e is not None:
+            if (s, e) in have:
+                # Numbering is fine — mnamer missed an episode TVMaze does
+                # list, so this was mnamer's own lookup failing.
+                return (
+                    f"TVMaze lists S{s:02d}E{e:02d} for \"{name}\" — mnamer's"
+                    " own lookup failed anyway (timeout or rate limit? try again)"
+                )
+            span = (
+                f"seasons {seasons[0]}-{seasons[-1]}"
+                if len(seasons) > 1
+                else (f"season {seasons[0]}" if seasons else "no seasons")
             )
-        if (s, e) in have:
-            # Numbering is fine — mnamer missed an episode TVMaze does
-            # list, so this was mnamer's own lookup failing.
             return (
-                f"TVMaze lists S{s:02d}E{e:02d} for \"{name}\" — mnamer's"
-                " own lookup failed anyway (timeout or rate limit? try again)"
+                f"S{s:02d}E{e:02d} is not in TVMaze's list for \"{name}\""
+                f" ({span}, {len(eps)} episodes)"
             )
-        span = (
-            f"seasons {seasons[0]}-{seasons[-1]}"
-            if len(seasons) > 1
-            else (f"season {seasons[0]}" if seasons else "no seasons")
-        )
+        date = p.get("date")
+        if date:
+            # mnamer looks a dated name up BY AIR DATE (providers.py
+            # _lookup_with_id_and_date) — not by number, not "first episode".
+            airing = next((ep for ep in eps if ep.get("airdate") == date), None)
+            if airing is None:
+                return (
+                    f"mnamer read the name as air date {date} and looks the"
+                    f" episode up by date — TVMaze lists no episode of"
+                    f" \"{name}\" airing that day"
+                )
+            return (
+                f"mnamer looks this up by its air date {date} (TVMaze lists"
+                f" S{airing.get('season') or 0:02d}E{airing.get('number') or 0:02d}"
+                " that day) — its lookup failed anyway (timeout or rate"
+                " limit? retry)"
+            )
+        # Season-less (or fully unnumbered) name: mnamer does NOT need
+        # SxxExx here — with an id it falls back to the first episode with
+        # that number in airing order. A failed preview is therefore
+        # mnamer's own lookup failing, not the filename.
+        if e is not None:
+            first = by_number.get(e)
+            if first is None:
+                return (
+                    f"TVMaze has no episode numbered {e} for \"{name}\""
+                    f" ({len(eps)} episodes)"
+                )
+            return (
+                "no season in the name — mnamer falls back to the first"
+                f" episode with that number"
+                f" (S{first.get('season') or 0:02d}E{first.get('number') or 0:02d});"
+                " its lookup failed anyway (timeout or rate limit? retry)"
+            )
+        first = next((ep for ep in eps if ep.get("number") is not None), None)
+        if first is None:
+            return f"TVMaze lists no episodes for \"{name}\""
         return (
-            f"S{s:02d}E{e:02d} is not in TVMaze's list for \"{name}\""
-            f" ({span}, {len(eps)} episodes)"
+            "no season/episode in the name — mnamer would take the show's"
+            f" first episode (S{first.get('season') or 0:02d}E{first.get('number') or 0:02d});"
+            " its lookup failed anyway (timeout or rate limit? retry)"
         )
     return None
 
@@ -1229,6 +1473,23 @@ def fix_card(lane, mnamer, ui, card, idx, total, can_keep=True, num_pool=()):
         ]
         numbered = kind == "nohit" and mk == "movie" and bool(sib)
 
+        # Season-less series rows ("Yakari 01 <title>.avi" class): mnamer
+        # parsed a number but no season — `n` renumbers them with one
+        # season prompt (the file's own number stays the episode number).
+        def _numberable(r):
+            p = r.get("parsed") or {}
+            return (
+                media_kind(r) == "series"
+                and p.get("season") is None
+                and p.get("episode") is not None
+            )
+
+        sl_rows = [r for r in rows if _numberable(r)]
+        seasonless = bool(sl_rows)
+        all_crashed = all(m["row"].get("crashed") for m in members)
+        if any(m["row"].get("crash_folder") for m in members):
+            numbered = seasonless = False  # renaming files cannot fix a folder
+
         # Title: series cards show the parsed series + file count; a
         # numbered movie card announces its siblings.
         if multi:
@@ -1269,15 +1530,64 @@ def fix_card(lane, mnamer, ui, card, idx, total, can_keep=True, num_pool=()):
                 box.plain("no episode number: " + ", ".join(unnamed), ui.dim)
         elif mk == "movie":
             box.plain("mnamer sees: movie (no S01E01 in the name)", ui.dim, indent="")
-        for m in members:
-            if m["card_kind"] == "suspicious":
-                mtitle, _ = matched_title(m["row"], roots)
+        if all_crashed:
+            # No id or pick can ever work on these files (every mnamer call
+            # on them crashes) — say why, and the one thing that helps.
+            box.plain(
+                ui.g["collision"] + " mnamer 2.6.0 crashed on this name: its"
+                " parser read part of the path as a language code it doesn't"
+                " know (upstream bug)",
+                ui.amber, indent="",
+            )
+            if any(m["row"].get("crash_folder") for m in members):
                 box.plain(
-                    ui.g["collision"] + " mnamer matched: "
-                    + (mtitle or m["row"]["destination"] or "?"),
-                    ui.amber, indent="",
+                    "the folder name alone triggers it — rename the folder"
+                    " and run again (n cannot fix this)",
+                    ui.dim, indent="",
                 )
-                box.plain("flagged: " + " · ".join(m["row"]["suspect"]), ui.dim)
+            elif numbered or seasonless:
+                box.plain(
+                    "n renames these files to SxxExx names mnamer can read",
+                    ui.dim, indent="",
+                )
+            else:
+                box.plain(
+                    "no id or pick can work on it — rename the file (change"
+                    " the words after the title) and run again",
+                    ui.dim, indent="",
+                )
+        # Suspicious members, grouped by the show mnamer matched — a
+        # series card can carry dozens, and two different matched titles
+        # on one card is itself the most important thing to see.
+        groups = {}
+        for m in members:
+            if m["card_kind"] != "suspicious":
+                continue
+            mtitle, _ = matched_title(m["row"], roots)
+            label = mtitle or m["row"]["destination"] or "?"
+            entry = groups.setdefault(label, [0, []])
+            entry[0] += 1
+            for why in m["row"]["suspect"]:
+                if why not in entry[1]:
+                    entry[1].append(why)
+        for label, (count, reasons) in groups.items():
+            box.plain(
+                ui.g["collision"] + " mnamer matched: " + label
+                + (f"  ({count} files)" if count > 1 else ""),
+                ui.amber, indent="",
+            )
+            if reasons:
+                box.plain("flagged: " + " · ".join(reasons), ui.dim)
+        named = [r for r in rows if r.get("status") == "matched"]
+        if named and not can_keep:
+            # Only reachable after `n` re-rendered the card: review never
+            # bulk-imports, so a name match moves nothing by itself here.
+            box.plain(
+                f"{len(named)} file(s) carry a name match — review never"
+                " imports those: pick a show to pin and move them, or run"
+                " overview",
+                ui.dim, indent="",
+            )
         if guesses:
             if multi:
                 box.plain(
@@ -1293,19 +1603,21 @@ def fix_card(lane, mnamer, ui, card, idx, total, can_keep=True, num_pool=()):
 
         # Research before flush: the tty-only spinner prints ahead of the
         # frame and erases itself, so piped/harness output never sees it.
-        if sys.stdout.isatty():
-            print(ui.dim("searching providers …"), end="", flush=True)
-        q = suspicious_queries(basename)
-        cands, failed = search_candidates(
-            q, mk, lane["episode_api"], tvmaze_fallback=(mk == "series"),
-        )
-        if sys.stdout.isatty():
-            print("\r\033[2K", end="", flush=True)
-        if failed:
-            eprint(
-                "   note: a provider search failed (network?) —"
-                " candidates may be incomplete"
+        cands, failed = [], False
+        if not all_crashed:  # research is moot for files mnamer cannot parse
+            if sys.stdout.isatty():
+                print(ui.dim("searching providers …"), end="", flush=True)
+            q = suspicious_queries(basename)
+            cands, failed = search_candidates(
+                q, mk, lane["episode_api"], tvmaze_fallback=(mk == "series"),
             )
+            if sys.stdout.isatty():
+                print("\r\033[2K", end="", flush=True)
+            if failed:
+                eprint(
+                    "   note: a provider search failed (network?) —"
+                    " candidates may be incomplete"
+                )
         if cands:
             for i, c in enumerate(cands, 1):
                 # fmt_cand indents for the old free-standing list; the card
@@ -1314,15 +1626,18 @@ def fix_card(lane, mnamer, ui, card, idx, total, can_keep=True, num_pool=()):
                     ui.clean(fmt_cand(i, c)).lstrip(),
                     ui.green if c["score"] >= 0.8 else ui.amber,
                 )
-        else:
+        elif not all_crashed:
             box.plain(ui.clean("(no research hits — i) type an id)"), ui.dim)
 
         keys = []
         if numbered:
             keys.append(f"n) number these {len(sources) + len(sib)} files as episodes")
+        elif seasonless:
+            keys.append(f"n) number these {len(sl_rows)} files as episodes")
         if kind == "suspicious" and can_keep:
             keys.append("k) keep mnamer's match")
-        keys.append("i) type an id" + (" (movies only)" if mk == "movie" else ""))
+        if not all_crashed:
+            keys.append("i) type an id" + (" (movies only)" if mk == "movie" else ""))
         keys.append("q) leave the rest")
         box.plain("   ".join(keys), ui.dim)
         box.flush()
@@ -1333,6 +1648,15 @@ def fix_card(lane, mnamer, ui, card, idx, total, can_keep=True, num_pool=()):
             real failure reason and return None."""
             outs = preview_directive(mnamer, lane["config"], sources, directive)
             fits = [o for o in outs if o["dest"]]
+            crashed_rows = [o for o in outs if o["status"] == "crashed"]
+            if crashed_rows and not fits:
+                print(ui.red(
+                    f"   [{ui.g['fail']}] mnamer crashed parsing"
+                    f" {os.path.basename(crashed_rows[0]['source'])}"
+                    " (upstream parse bug) — answer n to rename it,"
+                    " or pick again"
+                ))
+                return None
             if not fits:
                 why = explain_failure(lane, directive, outs) or _row_why(outs[0])
                 print(ui.red(
@@ -1344,7 +1668,11 @@ def fix_card(lane, mnamer, ui, card, idx, total, can_keep=True, num_pool=()):
                 if o["dest"]:
                     row_r["consumed"] = True
                 else:
-                    why = explain_failure(lane, directive, [o]) or _row_why(o)
+                    why = (
+                        _row_why(o)
+                        if o["status"] == "crashed"
+                        else explain_failure(lane, directive, [o]) or _row_why(o)
+                    )
                     print(ui.red(
                         f"   [{ui.g['fail']}] {os.path.basename(o['source'])}: "
                         f"{ui.clean(why)}"
@@ -1370,7 +1698,7 @@ def fix_card(lane, mnamer, ui, card, idx, total, can_keep=True, num_pool=()):
         opts = []
         if cands:
             opts.append(f"1-{len(cands)} = use match")
-        if numbered:
+        if numbered or seasonless:
             opts.append("n = number")
         if kind == "suspicious" and can_keep:
             opts.append("k = keep")
@@ -1381,7 +1709,7 @@ def fix_card(lane, mnamer, ui, card, idx, total, can_keep=True, num_pool=()):
         short_opts = []
         if cands:
             short_opts.append(f"1-{len(cands)}")
-        if numbered:
+        if numbered or seasonless:
             short_opts.append("n")
         if kind == "suspicious" and can_keep:
             short_opts.append("k")
@@ -1442,7 +1770,7 @@ def fix_card(lane, mnamer, ui, card, idx, total, can_keep=True, num_pool=()):
                     parsed_id = parse_manual_id(raw, mk, lane["episode_api"])
                     if parsed_id[0] is None:
                         hint = parsed_id[1]
-                        if numbered and mk == "movie":
+                        if numbered or seasonless:
                             hint += " — or answer n to number the files"
                         print(ui.red(f"   [{ui.g['fail']}] {hint}"))
                         continue
@@ -1454,17 +1782,19 @@ def fix_card(lane, mnamer, ui, card, idx, total, can_keep=True, num_pool=()):
                     if pick:
                         return ("pick", pick)
                 continue
-            if numbered and ans == "n":
-                pairs = renumber_group(sources + sib, ui)
+            if (numbered or seasonless) and ans == "n":
+                if numbered:
+                    pairs = renumber_group(sources + sib, ui)
+                else:
+                    pairs = renumber_episodes(sl_rows, ui)
                 if not pairs:
                     continue
                 old2new = dict(pairs)
                 new_sources = [new for _old, new in pairs]
-                # Re-read the renamed files: the card continues as a series
-                # card over the fresh names.
-                fresh, _t = parse_mnamer_output(
-                    run_mnamer_test(mnamer, lane["config"], new_sources)
-                )
+                # Re-read the renamed files: with real SxxExx names mnamer
+                # now places each episode exactly.
+                re_out = run_mnamer_test(mnamer, lane["config"], new_sources)
+                fresh, _t = parse_mnamer_output(re_out)
                 fill_sources(fresh, lane["dir"])
                 if not fresh or any(media_kind(f) == "movie" for f in fresh):
                     # Nothing is dropped: every affected row keeps its own
@@ -1473,11 +1803,44 @@ def fix_card(lane, mnamer, ui, card, idx, total, can_keep=True, num_pool=()):
                         if r.get("source") in old2new:
                             r["source"] = old2new[r["source"]]
                             r.pop("num_siblings", None)  # old-name siblings
-                    print(ui.red(
-                        "   [✗] mnamer still sees movie-typed files —"
-                        " left in the lane"
-                    ))
+                    if mnamer_crashed(re_out):
+                        why = "mnamer still crashes on these names"
+                        folder = (
+                            os.path.dirname(new_sources[0]) if new_sources else ""
+                        )
+                        if folder and folder_triggers_crash(mnamer, folder):
+                            why += (
+                                " — the folder name alone triggers it"
+                                f" ({os.path.basename(folder)}); rename the folder"
+                            )
+                        else:
+                            why += " — rename them by hand"
+                    else:
+                        why = "mnamer still sees movie-typed files"
+                    print(ui.red(f"   [{ui.g['fail']}] {why} — left in the lane"))
                     return ("leave", None)
+                # Every renamed row goes back on the card as a decision.
+                # mnamer's own name match is shown, never trusted blindly:
+                # its search falls through to unrelated near-homographs
+                # ("Yakari.S01E02" -> "Màkari"), which no title similarity
+                # can tell apart. `k` accepts the match, a candidate or
+                # typed id pins the right show.
+                for f in fresh:
+                    if f["status"] == "matched":
+                        f["suspect"] = flag_suspicious(f, roots) or [
+                            "name match after renumbering — confirm the show"
+                        ]
+                handled = {old for old, _new in pairs}
+                untouched = [
+                    os.path.basename(r["source"])
+                    for r in rows
+                    if r["source"] not in handled
+                    and id(r) not in {id(x) for x in sl_rows}
+                ]
+                if untouched:
+                    print(ui.dim(ui.clean(
+                        "   left as-is: " + ", ".join(untouched)
+                    )))
                 # The siblings' own cards are skipped: their files now live
                 # (renamed) on THIS card.
                 mine = {id(r) for r in rows}
@@ -1485,10 +1848,19 @@ def fix_card(lane, mnamer, ui, card, idx, total, can_keep=True, num_pool=()):
                     if id(other) not in mine and other.get("source") in old2new:
                         other["drop_card"] = True
                 # In place: lane_flow counts leftovers through card["members"].
-                members[:] = [
-                    {"row": f, "card_kind": "nohit", "guess": None}
-                    for f in fresh
-                ]
+                members[:] = (
+                    [
+                        {
+                            "row": f,
+                            "card_kind": (
+                                "suspicious" if f["status"] == "matched" else "nohit"
+                            ),
+                            "guess": None,
+                        }
+                        for f in fresh
+                    ]
+                    + [m for m in members if m["row"]["source"] not in handled]
+                )
                 break  # re-render the card
             if ans == "q":
                 return ("quit", None)
@@ -1542,10 +1914,64 @@ def lane_flow(lane, mnamer, ui, bulk=True, no_prompt=False, suggest=True):
         print("   no media files in lane")
         return 0
     eprint(ui.dim(f"scanning {lane['name']} lane …"))
-    safe_recs, total = parse_mnamer_output(
-        run_mnamer_test(mnamer, lane["config"], d)
-    )
+    scan_out = run_mnamer_test(mnamer, lane["config"], d)
+    safe_recs, total = parse_mnamer_output(scan_out)
     fill_sources(safe_recs, d)
+    if mnamer_crashed(scan_out):
+        # mnamer aborted before processing anything (upstream parse bug,
+        # see mnamer_crashed): rescan file-by-file so the crashers cannot
+        # hide the rest of the lane, and give each crashing file a card
+        # that names the cause. Files mnamer's own ignore list drops never
+        # enter the residue — they yield no record either way.
+        eprint("   note: mnamer crashed on this lane — rescanning file by file")
+        seen = {
+            os.path.realpath(r["source"])
+            for r in safe_recs
+            if r["source"] and os.path.exists(r["source"])
+        }
+        ignore = lane_ignore(lane["config"])
+        residue = sorted(
+            p
+            for paths in crawl_media(d).values()
+            for p in paths
+            if os.path.realpath(p) not in seen
+            and not is_ignored(os.path.abspath(p), ignore)
+        )
+        crashed = []
+        for p in residue:
+            out1 = run_mnamer_test(mnamer, lane["config"], p)
+            recs1, _t1 = parse_mnamer_output(out1)
+            if recs1:
+                fill_sources(recs1, d)
+                safe_recs += recs1
+            else:
+                rec = _crash_record(p)
+                safe_recs.append(rec)
+                crashed.append(rec)
+        if crashed:
+            # One transient probe per folder tells a folder-name trigger
+            # (renaming the files cannot fix that) from file names.
+            folder_hit = next(
+                (
+                    fd
+                    for fd in sorted({
+                        os.path.dirname(r["source"]) for r in crashed
+                    })
+                    if folder_triggers_crash(mnamer, fd)
+                ),
+                None,
+            )
+            for r in crashed:
+                r["crash_folder"] = folder_hit
+            eprint(
+                f"   note: mnamer 2.6.0 crashed parsing {len(crashed)}"
+                " file name(s) — each gets a card"
+            )
+            if folder_hit:
+                eprint(
+                    "   note: the FOLDER name alone triggers the crash"
+                    f" ({folder_hit}) — rename the folder"
+                )
     if total is not None and total != len(safe_recs):
         eprint(
             f"   note: mnamer reported {total} files, parser saw {len(safe_recs)}"
@@ -1915,6 +2341,11 @@ def run_picks(lane, mnamer, picks, ui):
                 print(ui.red(
                     f"   [{ui.g['fail']}] {os.path.basename(s)}: did not move"
                 ))
+        if len(moved) < len(sources) and mnamer_crashed(proc.stdout):
+            print(ui.red(
+                "   [✗] mnamer crashed parsing one of these files (upstream"
+                " parse bug) — see the card's note on renaming"
+            ))
     return ok, total
 
 
