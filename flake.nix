@@ -122,6 +122,17 @@
           zcode = final.callPackage ./pkgs/zcode.nix { };
           mikromcp = final.callPackage ./pkgs/mikromcp.nix { };
           is-on-ac = final.callPackage ./pkgs/is-on-ac.nix { };
+          # 26.05 ships mnamer 2.6.0; see pkgs/mnamer.nix.
+          mnamer = final.callPackage ./pkgs/mnamer.nix { };
+          # Python library shared by mnamer-tools + doer. No mnamer inside,
+          # so `doer` stays independent. Underscore names = importable.
+          mnamer-python-lib = final.runCommand "mnamer-python-lib" { } ''
+            mkdir -p $out
+            cp ${./modules/features/mnamer-ui.py} $out/mnamer_ui.py
+            cp ${./modules/features/media-provider.py} $out/media_provider.py
+            cp ${./modules/features/media-doer.py} $out/media_doer.py
+            cp ${./modules/features/mnamer-tools.py} $out/mnamer_tools.py
+          '';
         })
       ];
 
@@ -162,6 +173,20 @@
         nixfmt = pkgs.runCommand "nixfmt-check" {
           buildInputs = [ pkgs.nixfmt ];
         } "find ${self} -name '*.nix' -exec nixfmt --check {} + && touch $out";
+
+        # In-process battery for the mnamer-tools/doer Python tools: fake
+        # mnamer + canned TVMaze JSON, real renames in a /tmp lane. Hermetic.
+        mnamer-tools =
+          pkgs.runCommand "mnamer-tools-battery"
+            {
+              nativeBuildInputs = [ pkgs.python3 ];
+              MNAMER_PYLIB = pkgs.mnamer-python-lib;
+              tests = ./tests/mnamer-tools;
+            }
+            ''
+              python3 -m unittest discover -s "$tests" -t "$tests" -v
+              touch $out
+            '';
       };
 
       # VM tests — run via `scripts/test-suite vm` (agent gate protocol in

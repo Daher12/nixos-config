@@ -146,8 +146,8 @@ in
   # Media pipeline shell helpers (aria, unrarall) — aria downloads the
   # links.txt inbox into the lane detached (one ntfy per finished batch),
   # unrarall extracts/verifies/deletes archive sets in the cwd, then
-  # mnamer-tools overview / kinder-overview sort the lane into the
-  # libraries. readFile keeps the zsh extended globs (e.g.
+  # mnamer-tools overview / kinder-overview (and standalone `doer`) sort the
+  # lane into the libraries. readFile keeps the zsh extended globs (e.g.
   # *.part0##<->.rar) free of Nix ''${-escaping. The file also carries a
   # precmd mouse-mode reset guarding against TUIs dying hard over SSH and
   # leaving the pane stuck in SGR mouse reporting.

@@ -101,7 +101,7 @@ Headless Intel N100 box serving media to the LAN and over Tailscale.
 - **Media stack:** Jellyfin (QSV hardware transcoding via `/dev/dri`,
   Intro Skipper, tmpfs transcode cache) and Audiobookshelf, both in Docker
   with resource limits, health checks and a weekly image-refresh timer;
-  `mnamer`-based media renaming tooling (`mnamer-tools` wrapper).
+  media renaming tooling (`mnamer-tools` overview/picker + standalone `doer`).
 - **Reverse proxy:** Caddy with automatic Tailscale HTTPS, serving a
   self-generating landing page plus `/jellyfin`, `/audiobookshelf`,
   `/grafana` sub-path routes.

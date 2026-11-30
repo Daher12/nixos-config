@@ -19,7 +19,7 @@ branch (and `dux-shell` for the DMS testbed) — don't resurrect it on main.
 - `modules/` — shared NixOS option modules (`modules/core`, `modules/features`, `modules/hardware`, `modules/roles`)
 - `profiles/` — hardware/system profiles
 - `pkgs/` — custom nix packages (e.g. `mikromcp.nix`)
-- `tests/` — NixOS VM tests (7 of them; run via `scripts/test-suite vm`, not part of `checks`)
+- `tests/` — NixOS VM tests (7 of them; run via `scripts/test-suite vm`, not part of `checks`) plus `tests/mnamer-tools/` (Python unit battery for the media tools, runs as the flake check `mnamer-tools`)
 - `secrets/` — sops-nix encrypted secrets (hosts/yoga.yaml, hosts/latitude.yaml, hosts/nix-media.yaml, hosts/nix-media-litellm.yaml, hosts/nix-media-silo.yaml)
 - `scripts/` — helper scripts (`update-safe` is the safe rebuild path, exposed as the `nus` fish function; `test-suite` is the shared verification suite; `install.sh` for fresh installs; `power-probe` for power/perf measurements; `export-zcode-memory` mirrors agent knowledge to the local-only `~/nixos-knowledge`, never committed)
 - `lib/` — flake library functions
@@ -54,7 +54,7 @@ branch (and `dux-shell` for the DMS testbed) — don't resurrect it on main.
 
 **`scripts/test-suite` is THE shared suite** — zcode, opencode and every other agent run the same commands through it; do not invent an ad-hoc verification pipeline.
 
-- **`test-suite fast [host…]`** — `nix flake check` (statix, deadnix, nixfmt) + per-host dry-build. This is the standing acceptance gate: run after every structural change. Cheap — needs **no confirmation**. Defaults to `yoga latitude nix-media` (yoga-gnome is dry-built weekly by CI).
+- **`test-suite fast [host…]`** — `nix flake check` (statix, deadnix, nixfmt, mnamer-tools battery) + per-host dry-build. This is the standing acceptance gate: run after every structural change. Cheap — needs **no confirmation**. Defaults to `yoga latitude nix-media` (yoga-gnome is dry-built weekly by CI).
 - **`test-suite vm [name…]`** — the NixOS VM battery, one QEMU boot per test (≈5–15 min each; names listed in `--help`). Gated — see below.
 - **`test-suite full [host…]`** — fast + vm.
 - **`test-suite suggest`** — maps the changed files to the covering VM tests and prints cost/commands for the gate decision.

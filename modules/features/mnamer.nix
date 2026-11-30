@@ -46,22 +46,16 @@ let
 
   json = pkgs.formats.json { };
 
-  # One generator, four configs (safe + guess per lane). Per-lane
-  # differences: the destination pair, the episode metadata provider
-  # (episodeApi/kinderEpisodeApi, both defaulting to tvmaze — TvDb v3
-  # search went 404 upstream ~2026-11), and a lane-specific ignore entry:
-  # the MAIN config
-  # excludes the kinder subtree (mnamer matches ignore regexes against the
-  # full absolute path), so a main-lane import can never pull kids titles
-  # into movies/shows even when the kinder import is declined or only
-  # partially matched. The kinder config must not carry the exclusion.
+  # One generator, two configs (one per lane). The main config excludes
+  # the kinder subtree (mnamer matches ignore regexes against the full
+  # absolute path), so a main-lane import never pulls kids titles into
+  # movies/shows. The kinder config must not carry the exclusion.
   mkSettings =
     {
       movieDirectory,
       episodeDirectory,
       episodeApi,
       laneIgnore,
-      noGuess ? cfg.noGuess,
     }:
     json.generate "mnamer.json" (
       {
@@ -75,11 +69,10 @@ let
           mask
           ;
 
-        # RHS `ignore` is the let-bound option value (attrset is not rec).
         ignore = ignore ++ cfg.extraIgnore ++ laneIgnore;
 
         no_overwrite = cfg.noOverwrite;
-        no_guess = noGuess;
+        no_guess = cfg.noGuess;
 
         episode_api = episodeApi;
 
@@ -92,11 +85,6 @@ let
         replace_before = replaceBefore;
         replace_after = replaceAfter;
       }
-      # Merge INSIDE json.generate: onto the settings attrset, not onto the
-      # returned derivation. The old `generate … { … } // extraSettings`
-      # parsed as `(generate … { … }) // extraSettings` — it still coerced
-      # to the same store path, so it eval'd fine while extraSettings
-      # silently never reached the file content.
       // extraSettings
     );
 
@@ -104,10 +92,7 @@ let
     movieDirectory = movies;
     episodeDirectory = shows;
     inherit (cfg) episodeApi;
-    laneIgnore = [
-      # Kinder sub-lane exclusion for the main config (see mkSettings).
-      ".*/kinder/.*"
-    ];
+    laneIgnore = [ ".*/kinder/.*" ];
   };
 
   kinderSettingsFile = mkSettings {
@@ -117,39 +102,7 @@ let
     laneIgnore = [ ];
   };
 
-  # Guess configs: identical to the lane configs except no_guess=false, so
-  # mnamer's batch fallback (filename-parsed metadata when a lookup returns
-  # zero hits) is active. They drive the overview's ALWAYS-ON guess pass:
-  # the table shows what a guess would name each no-hit file, and a file
-  # moves under a guessed name ONLY when its fix card is answered `g` —
-  # unattended guessing is what created the junk library entries, so it
-  # stays behind an explicit answer.
-  guessSettingsFile = mkSettings {
-    movieDirectory = movies;
-    episodeDirectory = shows;
-    inherit (cfg) episodeApi;
-    laneIgnore = [
-      ".*/kinder/.*"
-    ];
-    noGuess = false;
-  };
-
-  kinderGuessSettingsFile = mkSettings {
-    movieDirectory = kinderMovies;
-    episodeDirectory = kinderShows;
-    episodeApi = cfg.kinderEpisodeApi;
-    laneIgnore = [ ];
-    noGuess = false;
-  };
-
-  # Review tool: readFile keeps the Python free of Nix-escaping (same
-  # pattern as hosts/nix-media's zsh files). Parsed contract targets
-  # mnamer 2.6.0 — see the script's header comment.
-  reviewScript = pkgs.writeText "mnamer-review.py" (builtins.readFile ./mnamer-review.py);
-
-  # Lane descriptors for mnamer-review.py: NAME:DIR:CONFIG:EPISODE_API:GUESS_CONFIG
-  mainLane = "main:${downloads}:${settingsFile}:${cfg.episodeApi}:${guessSettingsFile}";
-  kinderLane = "kinder:${downloads}/kinder:${kinderSettingsFile}:${cfg.kinderEpisodeApi}:${kinderGuessSettingsFile}";
+  pythonLib = pkgs.mnamer-python-lib;
 
   mnamerTools = pkgs.writeShellApplication {
     name = "mnamer-tools";
@@ -160,67 +113,64 @@ let
     ];
     text = ''
             set -euo pipefail
+            export PYTHONPATH="${pythonLib}''${PYTHONPATH:+:$PYTHONPATH}"
 
-            # The three interactive verbs ride the review script; the only
-            # difference is the lane set + mode. mnamer itself stays on PATH
-            # as the raw escape hatch (--id-* directives, one file per run).
-            rev=(python3 ${reviewScript} --mnamer ${lib.getExe resolvedPackage})
+            common=(
+              --mnamer ${lib.getExe resolvedPackage}
+              --episode-format ${lib.escapeShellArg episode}
+              --replace-after ${lib.escapeShellArg (builtins.toJSON replaceAfter)}
+            )
 
             case "''${1-}" in
               overview)
                 shift
-                exec "''${rev[@]}" --lane ${lib.escapeShellArg mainLane} "$@"
+                exec python3 "${pythonLib}/mnamer_tools.py" "''${common[@]}" \
+                  --lane-dir ${lib.escapeShellArg downloads} \
+                  --config ${lib.escapeShellArg settingsFile} \
+                  --shows-dir ${lib.escapeShellArg shows} \
+                  "$@"
                 ;;
 
               kinder-overview)
                 shift
-                exec "''${rev[@]}" --lane ${lib.escapeShellArg kinderLane} "$@"
-                ;;
-
-              review)
-                shift
-                exec "''${rev[@]}" --mode review \
-                  --lane ${lib.escapeShellArg mainLane} \
-                  --lane ${lib.escapeShellArg kinderLane} \
+                exec python3 "${pythonLib}/mnamer_tools.py" "''${common[@]}" \
+                  --lane-dir ${lib.escapeShellArg "${downloads}/kinder"} \
+                  --config ${lib.escapeShellArg kinderSettingsFile} \
+                  --shows-dir ${lib.escapeShellArg kinderShows} \
                   "$@"
                 ;;
 
               *)
                 cat <<'EOF'
       Usage:
-        mnamer-tools overview         # main lane
+        mnamer-tools overview         # main lane: overview + confirm + 3-suggestion picker
         mnamer-tools kinder-overview  # kinder sub-lane
-        mnamer-tools review           # both lanes: only your picks move
 
-      Table of the lane, then ONE FIX card per decision — a single file,
-      or every episode of one series that needs one (mnamer's match looks
-      suspicious, no provider hit with a filename guess, no hit at all):
-      researched top-3 matches, g = the filename guess, i = a typed id,
-      n = number "Yakari 01"-style files into SxxExx episode names (also
-      season-less episode files: you pick the season, the file's own
-      number stays the episode; mnamer's name match on the new names is
-      then SHOWN on the card — k accepts it, a candidate or typed id pins
-      the right show), k = keep mnamer's match, Enter = leave in the lane,
-      q = leave the rest. Series picks preview and move ALL their episodes
-      in ONE mnamer run. Every pick is --test-previewed before it counts.
-      ONE y/N imports the confirmed rows + your picks; review never
-      imports confirmed rows — only your picks move. Guesses move a file
-      only when its card is answered g. mnamer 2.6.0 crashes on some file
-      and folder names (its parser rejects language codes guessit reads
-      out of the path); such files get a card that names the cause and
-      the fix instead of a dead id prompt. The raw escape hatch is the
-      bare mnamer binary (--id-* directives, one file per invocation).
-
-        --no-prompt   overview only: table + would-import summary, move
-                      nothing, ask nothing
-        --no-suggest  review only: table only, no provider searches
+        --no-prompt   print overview table only; move nothing
         --ascii       pure-ASCII glyphs
-      Exit: 0 ran or nothing to do · 3 declined at the prompt · 1 mnamer
-            failure · 130 interrupted
+      Exit: 0 ran or nothing to do · 3 declined · 1 failure · 130 interrupted
       EOF
                 exit 1
                 ;;
             esac
+    '';
+  };
+
+  # Independent episode renamer/mover: no mnamer in its closure.
+  doer = pkgs.writeShellApplication {
+    name = "doer";
+    runtimeInputs = [
+      pkgs.python3
+    ];
+    text = ''
+      set -euo pipefail
+      export PYTHONPATH="${pythonLib}''${PYTHONPATH:+:$PYTHONPATH}"
+      export DOER_SHOWS_DIR=${lib.escapeShellArg shows}
+      export DOER_KINDER_SHOWS_DIR=${lib.escapeShellArg kinderShows}
+      export DOER_KINDER_LANE=${lib.escapeShellArg "${downloads}/kinder"}
+      export DOER_EPISODE_FORMAT=${lib.escapeShellArg episode}
+      export DOER_REPLACE_AFTER=${lib.escapeShellArg (builtins.toJSON replaceAfter)}
+      exec python3 "${pythonLib}/media_doer.py" "$@"
     '';
   };
 in
@@ -274,7 +224,7 @@ in
     # filename-parsed metadata when a lookup returns zero hits — with
     # no_guess=false that moved unmatched files into the libraries under
     # guessed names (the junk-folder incident). true skips them in place
-    # instead; the overview lists them for fix cards.
+    # instead; leftovers go through the mnamer-tools picker or doer.
     noGuess = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -288,10 +238,9 @@ in
     # ("Bob der Baumeister" → "Bob the Builder"). TVDb WAS the German
     # option (language=de search) but its v3 /search/series went 404
     # (~2026-11, probed live; v4 rejects mnamer's bundled key) — TvDb
-    # search is dead in mnamer 2.6, so both lanes ride TvMaze for
-    # auto-match and the German series residue flows to `mnamer-tools
-    # review`, whose suggestions search TMDb-tv (language=de, alive) and
-    # resolve ids for either provider.
+    # search is dead in mnamer 2.7.2, so both lanes ride TvMaze for
+    # auto-match and the German series residue flows through the
+    # mnamer-tools picker or standalone doer.
     episodeApi = lib.mkOption {
       type = lib.types.enum [
         "tvdb"
@@ -307,7 +256,7 @@ in
         "tvmaze"
       ];
       default = "tvmaze";
-      description = "Episode metadata provider for the kinder lane — TvMaze (alias search, alive); TvDb search is dead upstream, German residue goes through review.";
+      description = "Episode metadata provider for the kinder lane — TvMaze (alias search, alive); TvDb search is dead upstream, German residue goes through the mnamer-tools picker.";
     };
 
     language = lib.mkOption {
@@ -441,6 +390,27 @@ in
         message = "features.mnamer.enable is true, but no mnamer package was found. Set features.mnamer.package explicitly.";
       }
       {
+        assertion = cfg.noGuess;
+        message = "features.mnamer.noGuess must be true — unattended guessing renames unmatched files into the libraries.";
+      }
+      {
+        assertion =
+          !(
+            builtins.intersectAttrs {
+              no_guess = null;
+              no_overwrite = null;
+              batch = null;
+              ignore = null;
+              mask = null;
+              api_key_omdb = null;
+              api_key_tmdb = null;
+              api_key_tvdb = null;
+              api_key_tvmaze = null;
+            } cfg.extraSettings != { }
+          );
+        message = "features.mnamer.extraSettings must not override no_guess/no_overwrite/batch/ignore/mask or carry api_key_* values — use the module options; keys belong in sops, never in the store-readable config.";
+      }
+      {
         assertion = downloads != movies && downloads != shows;
         message = "features.mnamer: downloads path must be separate from movies/shows destinations.";
       }
@@ -452,13 +422,20 @@ in
         assertion = downloads != kinderMovies && downloads != kinderShows && kinderMovies != kinderShows;
         message = "features.mnamer: downloads and the kinder destinations must all differ.";
       }
+      {
+        assertion = !lib.hasInfix "kinder" downloads;
+        message = "features.mnamer: paths.downloads must not contain a 'kinder' segment — the main config excludes /kinder/ paths, so a lane under one would scan nothing.";
+      }
+      {
+        assertion = !lib.hasPrefix "${downloads}/" movies && !lib.hasPrefix "${downloads}/" shows;
+        message = "features.mnamer: destinations must not live inside the downloads lane — the import would move files into their own source tree.";
+      }
     ];
 
-    # mkIf gate: without it a null resolvedPackage crashes eval on list
-    # coercion before the friendly assertion above can fire.
     environment.systemPackages = lib.mkIf (resolvedPackage != null) [
       resolvedPackage
       mnamerTools
+      doer
     ];
   };
 }
