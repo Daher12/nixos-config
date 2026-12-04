@@ -27,19 +27,24 @@ let
   tz = config.time.timeZone;
 
   images = {
-    # :latest + the weekly docker-image-refresh timer = auto-updates every
-    # Sunday 03:00, including future X-major releases (accepted 2026-09-19).
+    # PINNED legacy fallback (2026-12-01): Silo is the primary media server.
+    # Jellyfin stays on the release it ran when demoted — 12.4.0, LSIO build
+    # 12.4ubu2604-ls60, live-verified: the running image's repo digest
+    # (sha256:b1004453…) equals this tag's index digest, and `latest` has
+    # already moved on to ls61. It is NOT in docker-image-refresh, so Sunday
+    # 03:00 never pulls or bounces it; bump this tag deliberately.
     # The DB has been on the 12.x schema since 2026-09-11 — 10.x is NOT a
     # rollback path. X-major releases carry breaking changes + a manual
     # upgrade process (backup first!); Y releases are bugfix-only per
     # Jellyfin's versioning policy.
-    jellyfin = "lscr.io/linuxserver/jellyfin:latest";
+    jellyfin = "lscr.io/linuxserver/jellyfin:12.4ubu2604-ls60";
     audiobookshelf = "ghcr.io/advplyr/audiobookshelf:latest";
     cadvisor = "gcr.io/cadvisor/cadvisor:latest";
-    # Silo A/B trial (2026-11). :latest rides the weekly refresh like the
-    # others; upstream also tags per-build "build-N" if a release ever
-    # needs pinning. The DB lives inside the image's /config — pin + dump
-    # before any major PostgreSQL jump (see upstream docker docs).
+    # Silo — primary media server since 2026-12-01 (won the A/B trial vs
+    # Jellyfin). :latest rides the weekly refresh like the others; upstream
+    # also tags per-build "build-N" if a release ever needs pinning. The DB
+    # lives inside the image's /config — pin + dump before any major
+    # PostgreSQL jump (see upstream docker docs).
     silo = "ghcr.io/silo-server/silo-server:latest";
   };
 
@@ -58,9 +63,11 @@ let
   storagePath = "/mnt/storage";
   dockerPath = "/home/${mainUser}/docker";
   jellyfinCachePath = "/var/cache/jellyfin";
-  # Silo trial: RAM-backed transcode/download scratch mirroring jellyfin's
-  # tmpfs, at 4G — both servers draw on the same RAM budget (spill is swap).
-  # Drop to a disk-backed dir under dockerPath if memory pressure shows up.
+  # Silo (primary): RAM-backed transcode/download scratch at 6G — the old
+  # Jellyfin budget, since 4K transcodes need ~2-3GB per session. Jellyfin
+  # keeps a 4G tmpfs as the fallback; both draw on the same RAM budget
+  # (spill is swap). Drop to a disk-backed dir under dockerPath if memory
+  # pressure shows up.
   siloCachePath = "/var/cache/silo";
 in
 {
@@ -99,9 +106,10 @@ in
             # version-aware plugin repository manifest
             # (https://intro-skipper.org/manifest.json). The plugin itself
             # persists in /config/data/plugins ("Intro Skipper" 12.0.4.0)
-            # and loads without the mod. Jellyfin runs :latest with the
-            # weekly auto-update (see images.jellyfin) — when it lands
-            # 12.1+, update the plugin via its repository in the dashboard.
+            # and loads without the mod. Jellyfin is PINNED (see
+            # images.jellyfin) and no longer auto-updates — when this tag is
+            # deliberately bumped, update the plugin via its repository in
+            # the dashboard.
             PGID = gid;
             PUID = uid;
             TZ = tz;
@@ -129,7 +137,7 @@ in
             "--network=${dockerNetwork.name}"
             "--device=/dev/dri:/dev/dri"
             "--group-add=${renderGid}"
-            "--cpus=3.5"
+            "--cpus=2.0"
             "--shm-size=2g"
             "--pids-limit=1000"
             # Server serves at / (BaseUrl env is not applied; Caddy's
@@ -169,8 +177,9 @@ in
           ];
         };
 
-        # Silo — A/B trial against Jellyfin. Omnibus image (Silo + bundled
-        # PostgreSQL + Redis under one s6 supervisor). The Jellyfin-compat
+        # Silo — primary media server (won the A/B trial vs Jellyfin,
+        # promoted 2026-12-01). Omnibus image (Silo + bundled PostgreSQL +
+        # Redis under one s6 supervisor). The Jellyfin-compat
         # (8096) and Audiobookshelf-compat (13378) ports stay unpublished:
         # they collide with the real services, and Silo's own apps talk to
         # the web port. The image carries its own HEALTHCHECK (20-min
@@ -216,7 +225,7 @@ in
             "--device=/dev/dri:/dev/dri"
             "--group-add=${renderGid}"
             "--group-add=${videoGid}"
-            "--cpus=2.0"
+            "--cpus=3.5"
             "--shm-size=2g"
             "--pids-limit=1500"
             # No --stop-timeout needed: the oci-containers unit has no
@@ -262,7 +271,7 @@ in
     device = "tmpfs";
     fsType = "tmpfs";
     options = [
-      "size=6G" # 4K transcodes need ~2-3GB per session
+      "size=4G" # fallback budget — Silo now holds the 6G primary share
       "mode=0755"
       "uid=${uid}"
       "gid=${gid}"
@@ -276,7 +285,7 @@ in
     device = "tmpfs";
     fsType = "tmpfs";
     options = [
-      "size=4G" # trial budget — see the siloCachePath note above
+      "size=6G" # 4K transcodes need ~2-3GB per session (primary budget)
       "mode=0755"
       "uid=${uid}"
       "gid=${gid}"
@@ -329,13 +338,18 @@ in
       # Resource limits only - cleanup handled by oci-containers.
       # startLimit* go TOP-LEVEL, not inside serviceConfig: they are [Unit]
       # keys, and systemd ignores them in [Service] ("Unknown lvalue").
-      "docker-jellyfin" = {
+      # Scope caveat (live-verified 2026-12-04): CPUWeight/IOWeight/
+      # OOMScoreAdjust apply to THIS unit's cgroup, which only ever holds
+      # the short-lived `docker run` client — the container itself runs in
+      # dockerd's /system.slice/docker-<id>.scope (a sibling). The real
+      # container limits are the --cpus/--pids-limit flags above.
+      "docker-silo" = {
         startLimitBurst = 10;
         startLimitIntervalSec = 300;
         serviceConfig = {
           # mkForce: the oci-containers module plain-sets on-failure, under
           # which a container that exits 0 stays down until the Sunday
-          # refresh restarts it — wrong for long-running media servers.
+          # refresh restarts it — wrong for the primary media server.
           Restart = lib.mkForce "always";
           IOWeight = 8000;
           CPUWeight = 1000;
@@ -350,11 +364,11 @@ in
       "docker-audiobookshelf".unitConfig.RequiresMountsFor = [ "/mnt/storage" ];
       "docker-silo".unitConfig.RequiresMountsFor = [ "/mnt/storage" ];
 
-      "docker-audiobookshelf" = {
+      "docker-jellyfin" = {
         startLimitBurst = 10;
         startLimitIntervalSec = 300;
         serviceConfig = {
-          # mkForce: see the docker-jellyfin note (module plain-sets on-failure).
+          # mkForce: see the docker-silo note (module plain-sets on-failure).
           Restart = lib.mkForce "always";
           IOWeight = 100;
           CPUWeight = 100;
@@ -362,11 +376,11 @@ in
         };
       };
 
-      "docker-silo" = {
+      "docker-audiobookshelf" = {
         startLimitBurst = 10;
         startLimitIntervalSec = 300;
         serviceConfig = {
-          # mkForce: see the docker-jellyfin note (module plain-sets on-failure).
+          # mkForce: see the docker-silo note (module plain-sets on-failure).
           Restart = lib.mkForce "always";
           IOWeight = 100;
           CPUWeight = 100;
@@ -378,7 +392,7 @@ in
         startLimitBurst = 10;
         startLimitIntervalSec = 300;
         serviceConfig = {
-          # mkForce: see the docker-jellyfin note (module plain-sets on-failure).
+          # mkForce: see the docker-silo note (module plain-sets on-failure).
           Restart = lib.mkForce "always";
           CPUWeight = 50;
           OOMScoreAdjust = 700;
@@ -405,13 +419,14 @@ in
           # it RUNS differs from the freshly pulled store image (the weekly
           # pull otherwise bounced every container every Sunday 03:00 even
           # with no new digest). Comparing store-vs-store was a trap: when a
-          # jellyfin restart is skipped mid-transcode, the pull has already
-          # updated the store, so every later run saw store==store ("no
-          # change") and jellyfin stayed stranded on the old image until
-          # upstream pushed ANOTHER digest — the "retried next run" promise
-          # could never fire (fixed 2026-11-18). A jellyfin restart is still
-          # skipped while ffmpeg is mid-transcode; the next run re-detects
-          # running!=store and restarts it.
+          # restart is skipped mid-transcode, the pull has already updated the
+          # store, so every later run saw store==store ("no change") and the
+          # container stayed stranded on the old image until upstream pushed
+          # ANOTHER digest — the "retried next run" promise could never fire
+          # (fixed 2026-11-18). A silo restart is still skipped while ffmpeg
+          # is mid-transcode; the next run re-detects running!=store and
+          # restarts it. Jellyfin is pinned and absent from this list — it
+          # never auto-updates, so there is no restart to guard.
           refresh() {
             local image="$1" unit="$2" container="$3"
             local running new
@@ -422,14 +437,13 @@ in
               echo "up to date: $unit"
               return 0
             fi
-            if [ "$unit" = "docker-jellyfin.service" ] && docker top jellyfin 2>/dev/null | grep -q ffmpeg; then
-              echo "image changed but jellyfin is transcoding - skipping restart, retried next run: $unit"
+            if [ "$unit" = "docker-silo.service" ] && docker top silo 2>/dev/null | grep -q ffmpeg; then
+              echo "image changed but silo is transcoding - skipping restart, retried next run: $unit"
               return 0
             fi
             systemctl restart "$unit"
             echo "restarted: $unit"
           }
-          refresh ${images.jellyfin} docker-jellyfin.service jellyfin
           refresh ${images.audiobookshelf} docker-audiobookshelf.service audiobookshelf
           refresh ${images.silo} docker-silo.service silo
           refresh ${images.cadvisor} docker-cadvisor.service cadvisor

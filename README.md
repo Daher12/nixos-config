@@ -51,7 +51,7 @@ Design principles, visible throughout the repo:
 |------|----------|------|------------|
 | **yoga** | Lenovo Yoga 7 Slim Gen 8 (AMD Ryzen) | Primary laptop | niri + Noctalia (`.#yoga`) or GNOME 50 (`.#yoga-gnome`) · Secure Boot (Lanzaboote) · LUKS + Btrfs impermanence · Windows 11 VM · ZRAM |
 | **latitude** | Dell Latitude E7450 (Intel) | Legacy laptop | GNOME · TLP · Disko (LUKS + ext4) · opencode |
-| **nix-media** | Intel N100 Mini PC | Headless media server | Jellyfin · Silo (trial) · Audiobookshelf · Prometheus/Grafana · Caddy · NFS · Docker |
+| **nix-media** | Intel N100 Mini PC | Headless media server | Silo · Jellyfin (pinned fallback) · Audiobookshelf · Prometheus/Grafana · Caddy · NFS · Docker |
 
 <details>
 <summary><strong>📍 yoga — primary laptop (click to expand)</strong></summary>
@@ -98,13 +98,17 @@ the SATA SSD.)
 
 Headless Intel N100 box serving media to the LAN and over Tailscale.
 
-- **Media stack:** Jellyfin (QSV hardware transcoding via `/dev/dri`,
-  Intro Skipper, tmpfs transcode cache) and Audiobookshelf, both in Docker
-  with resource limits, health checks and a weekly image-refresh timer;
-  media renaming tooling (`mnamer-tools` overview/picker + standalone `doer`).
+- **Media stack:** Silo (primary — won the A/B comparison, QSV hardware
+  transcoding via `/dev/dri`, tmpfs transcode/download cache) and
+  Audiobookshelf in Docker with resource limits, health checks and a weekly
+  image-refresh timer. Jellyfin is pinned to the release it last ran
+  (12.4) as a legacy fallback and excluded from auto-updates; media
+  renaming tooling
+  (`mnamer-tools` overview/picker + standalone `doer`).
 - **Reverse proxy:** Caddy with automatic Tailscale HTTPS, serving a
-  self-generating landing page plus `/jellyfin`, `/audiobookshelf`,
-  `/grafana` sub-path routes.
+  self-generating landing page (Silo first) plus a root-path Silo listener
+  on `:8443` and `/jellyfin`, `/audiobookshelf`, `/grafana` sub-path routes
+  (Jellyfin kept for old bookmarks/clients).
 - **Monitoring:** Prometheus (node + cAdvisor + Docker + custom Intel GPU
   textfile collector), Grafana with a provisioned dashboard, Alertmanager →
   ntfy push notifications, smartd disk alerts, boot/failure notifications.

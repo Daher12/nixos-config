@@ -15,7 +15,7 @@ let
       port = config.roles.media.ports.jellyfin;
       icon = "play-circle";
       title = "Jellyfin";
-      description = "Media streaming: Movies, TV, and Music";
+      description = "Legacy media server (pinned)";
     };
     audiobookshelf = {
       port = config.roles.media.ports.audiobookshelf;
@@ -40,7 +40,7 @@ let
     silo = {
       icon = "film";
       title = "Silo";
-      description = "Media streaming (trial — A/B vs Jellyfin)";
+      description = "Media streaming: Movies, TV, and Kids";
       url = "https://${config.networking.hostName}.tail6db26.ts.net:${toString config.roles.media.ports.siloHttps}/";
     };
   };
@@ -48,14 +48,28 @@ let
   # Landing-page inventory = proxied + root services.
   services = proxiedServices // rootServices;
 
+  # Card order is explicit, not alphabetical: primary first, legacy last.
+  servicesOrder = [
+    "silo"
+    "audiobookshelf"
+    "grafana"
+    "jellyfin"
+  ];
+
   # --- Template Injection ---
   landingPage = pkgs.replaceVars ./landing.html {
     servicesJson = builtins.toJSON (
-      lib.mapAttrsToList (name: cfg: {
-        inherit name;
-        inherit (cfg) icon title description;
-        url = cfg.url or "/${name}/";
-      }) services
+      map (
+        name:
+        let
+          cfg = services.${name};
+        in
+        {
+          inherit name;
+          inherit (cfg) icon title description;
+          url = cfg.url or "/${name}/";
+        }
+      ) servicesOrder
     );
   };
 
@@ -120,7 +134,7 @@ in
       }
     '';
 
-    # Silo trial: root-path-only upstream on its own port, same hostname —
+    # Silo: root-path-only upstream on its own port, same hostname —
     # the tailscale cert is per-hostname, so no second issuance. Caddy
     # passes range requests and websockets by default (Silo seeking and
     # live updates need both).

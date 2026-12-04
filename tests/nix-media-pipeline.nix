@@ -149,12 +149,48 @@ in
       ).strip()
       refresh = server.succeed(f"cat {refresh_script}")
       for image in [
-          "lscr.io/linuxserver/jellyfin",
           "ghcr.io/advplyr/audiobookshelf",
           "gcr.io/cadvisor/cadvisor",
           "ghcr.io/silo-server/silo-server",
       ]:
           assert image in refresh, f"{image} missing from refresh unit"
+      # Jellyfin is pinned (images.jellyfin) and deliberately excluded from
+      # auto-updates — a refresh line would silently defeat the pin.
+      assert "lscr.io/linuxserver/jellyfin" not in refresh, \
+          "pinned Jellyfin must not be in the refresh script"
+      # The mid-transcode restart guard moved with primary duty to Silo.
+      assert "docker-silo.service" in refresh and "docker top silo" in refresh, \
+          "silo transcode guard missing from refresh script"
+
+      # The pin must not silently revert to a floating tag: ExecStart only
+      # exposes the generated script path, so resolve it and read the image
+      # reference inside.
+      jellyfin_script = server.succeed(
+          "systemctl show docker-jellyfin.service -p ExecStart --value"
+          " | grep -oP 'path=\\K[^ ;]+' | head -1"
+      ).strip()
+      jellyfin_run = server.succeed(f"cat {jellyfin_script}")
+      # Positive anchor first: an empty or wrong-path file would make the
+      # negative pin assert below pass vacuously.
+      assert "lscr.io/linuxserver/jellyfin:" in jellyfin_run, \
+          "jellyfin run script not resolved — pin check would be vacuous"
+      assert "jellyfin:latest" not in jellyfin_run, \
+          "Jellyfin pin regressed to :latest"
+      # The stale jellyfin-side guard must stay gone from the refresh script.
+      assert "docker top jellyfin" not in refresh, \
+          "stale jellyfin transcode guard still in the refresh script"
+      # Primary duty follows the alerts: silo pages on failure, the pinned
+      # fallback stays quiet (OnFailure is a [Unit] bus property).
+      silo_on_failure = server.succeed(
+          "systemctl show docker-silo -p OnFailure --value"
+      ).strip()
+      assert silo_on_failure == "ntfy-failure@docker-silo.service", \
+          f"docker-silo OnFailure mis-wired: {silo_on_failure!r}"
+      jellyfin_on_failure = server.succeed(
+          "systemctl show docker-jellyfin -p OnFailure --value"
+      ).strip()
+      assert jellyfin_on_failure == "", \
+          f"pinned fallback must not page: {jellyfin_on_failure!r}"
 
       # OnCalendar/Persistent are unit-file settings, not bus properties —
       # `systemctl show -p` returns empty for them; read the unit instead.

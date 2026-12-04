@@ -16,9 +16,8 @@ let
   # appends the template's own, so suffixed entries here used to instantiate
   # ntfy-failure@<unit>.service.service.
   criticalServices = [
-    "docker-jellyfin"
-    "docker-audiobookshelf"
     "docker-silo"
+    "docker-audiobookshelf"
     "docker-cadvisor"
     "docker-network-jellyfin"
     "docker-image-refresh"

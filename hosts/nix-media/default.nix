@@ -94,10 +94,10 @@ in
     restartUnits = [ "litellm.service" ];
   };
 
-  # Silo trial (docker.nix): SECRET_KEY env file for the omnibus container
-  # — encrypts the bundled PostgreSQL; losing it means a forced
-  # empty-database restart. Same side-file rationale as above; root:root
-  # 0400 by sops default (docker units run as root).
+  # Silo (primary media server, docker.nix): SECRET_KEY env file for the
+  # omnibus container — encrypts the bundled PostgreSQL; losing it means a
+  # forced empty-database restart. Same side-file rationale as above;
+  # root:root 0400 by sops default (docker units run as root).
   sops.secrets."silo_secret_key" = {
     sopsFile = ../../secrets/hosts/nix-media-silo.yaml;
     restartUnits = [ "docker-silo.service" ];
@@ -153,14 +153,15 @@ in
   # leaving the pane stuck in SGR mouse reporting.
   programs.zsh.interactiveShellInit = substLane zshFunctionsRaw;
 
-  # Tone mapping (HDR→SDR) runs INSIDE the Jellyfin container, which gets
-  # /dev/dri passed through and carries its own userspace (LSIO bundles the
+  # Tone mapping (HDR→SDR) runs INSIDE the media containers — Silo (primary,
+  # bundles jellyfin-ffmpeg) and Jellyfin (pinned fallback) — which get
+  # /dev/dri passed through and carry their own userspace (LSIO bundles the
   # media/NEO runtime — NEOReadDebugKeys in docker.nix is that in-container
   # NEO). Host-side OpenCL/VPL would only serve host processes, and there
   # are none — intel-compute-runtime alone is several hundred MB of closure
   # for nothing. The load-bearing host halves are the GuC/HuC firmware
   # (enableGuc) + kernel driver; enableOpenCL/enableVpl stay off. Post-change
-  # QC: play one transcode.
+  # QC: play one transcode on the primary.
   hardware.intel-gpu = {
     enable = true;
     enableGuc = true;
