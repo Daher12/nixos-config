@@ -475,7 +475,42 @@
     systemPackages = [
       pkgs.android-tools
       pkgs.vulkan-tools
+
+      # Media playback/inspection. mpv-unwrapped, not pkgs.mpv: the wrapped
+      # variant drags in yt-dlp (Python env, ~200 MiB fetched) for streaming
+      # URLs we don't use. ffmpeg/lua/libplacebo are already in the system
+      # closure (freerdp), so the marginal cost is ~50 MiB unpacked.
+      pkgs.mpv-unwrapped
+
+      # GStreamer plugins for Nautilus' "Audio/Video" properties tab (it asks
+      # GstDiscoverer for duration/tracks). Nautilus links gstreamer plus
+      # plugins-base/-bad, but that only puts them in its own runtime closure —
+      # GStreamer never scans those dirs, hence "Ihrer Installation von
+      # GStreamer fehlt ein Plugin" on every .mkv. Installing the plugin
+      # packages here links their dirs into /run/current-system/sw/lib/
+      # gstreamer-1.0, and GST_PLUGIN_PATH below makes them discoverable to
+      # every GStreamer consumer (nautilus, portals, thumbnails). -good has
+      # matroskademux, -libav the H.264/HEVC/AC-3 decoders. All five are
+      # already in the system closure as dependencies, so this adds <1 MiB.
+      pkgs.gst_all_1.gstreamer # gst-inspect/gst-launch for troubleshooting
+      pkgs.gst_all_1.gst-plugins-base
+      pkgs.gst_all_1.gst-plugins-good
+      pkgs.gst_all_1.gst-plugins-bad
+      pkgs.gst_all_1.gst-plugins-ugly
+      pkgs.gst_all_1.gst-libav
+
+      # Video thumbnails for Nautilus: the system shipped no .thumbnailer at
+      # all (totem is disabled with core-apps), so video files only ever got
+      # a generic icon. ffmpegthumbnailer reuses the ffmpeg libs already in
+      # the closure (+0.4 MiB) and covers matroska/mp4/avi/webm via the same
+      # ffmpeg demuxers mpv uses.
+      pkgs.ffmpegthumbnailer
     ];
+
+    # Additive list (GST_PLUGIN_PATH is scanned in addition to the default
+    # path, unlike GST_PLUGIN_SYSTEM_PATH_1_0 which would replace it and hide
+    # pipewire's plugin).
+    sessionVariables.GST_PLUGIN_PATH = "/run/current-system/sw/lib/gstreamer-1.0";
 
     persistence."/persist/system" = {
       hideMounts = true;

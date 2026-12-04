@@ -284,6 +284,11 @@ in
       mimeApps =
         let
           textEditor = "org.gnome.TextEditor.desktop";
+          # No video player is otherwise installed (totem is disabled with
+          # gnome core-apps), so double-clicking a .mkv in Nautilus opened
+          # nothing. mimeapps.list is a store symlink (see home/browsers.nix),
+          # so the pin has to live here rather than in a GUI "set default".
+          videoPlayer = "mpv.desktop";
         in
         {
           defaultApplications = {
@@ -293,6 +298,17 @@ in
             "text/markdown" = [ textEditor ];
             "text/csv" = [ textEditor ];
             "text/tab-separated-values" = [ textEditor ];
+            "video/x-matroska" = [ videoPlayer ];
+            "video/mkv" = [ videoPlayer ];
+            "video/mp4" = [ videoPlayer ];
+            "video/webm" = [ videoPlayer ];
+            "video/x-msvideo" = [ videoPlayer ];
+            "video/avi" = [ videoPlayer ];
+            "video/mpeg" = [ videoPlayer ];
+            "video/mp2t" = [ videoPlayer ];
+            "video/quicktime" = [ videoPlayer ];
+            "video/x-flv" = [ videoPlayer ];
+            "video/x-ms-wmv" = [ videoPlayer ];
           };
           associations.added = {
             "x-scheme-handler/obsidian" = [ "obsidian.desktop" ];
@@ -316,6 +332,11 @@ in
         templates = "$HOME/Vorlagen";
         videos = "$HOME/Videos";
       };
+
+      # mpv-unwrapped ships no config and mpv defaults to hwdec=no, i.e. CPU
+      # decoding for every 1080p/HEVC file. auto-safe picks VA-API/Vulkan on
+      # the AMD iGPU and falls back to software when a codec isn't supported.
+      configFile."mpv/mpv.conf".text = "hwdec=auto-safe\n";
     };
 
     # Declarative bookmarks: derived from xdg.userDirs above. Nautilus
