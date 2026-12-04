@@ -8,8 +8,14 @@
 {
   imports = [
     ./disks.nix
+    ./touchpad.nix
     ./yoga-s2h.nix
   ];
+
+  # Touchpad episode tool (touchpad.nix): OFF — uncomment to activate. The
+  # one switch installs yoga-touchpad-reset + evtest/libinput tools AND
+  # pins the Mod+Shift+T capture+rebind bind (the HM side rides along).
+  # features.touchpad-reset.enable = true;
 
   # --- Identity ---
   sops.secrets.root_password_hash = {
