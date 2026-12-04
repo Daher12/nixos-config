@@ -146,11 +146,11 @@ in
           # below (the unit restarts itself on every config-changing switch
           # via HM's X-Restart-Triggers, so this matters daily, not just for
           # manual restarts).
-          # NOTE: the dock has NO launch feedback animation in v5.4.1
-          # (source: no pending-launch visual state, only hover
-          # magnification); the window is focused as soon as it maps
-          # (tryFulfillPendingLaunchFocus). Verified against v5.4.1 — the
-          # pin is now v5.5.0, re-verify before relying on this.
+          # NOTE: the dock has NO launch feedback animation (source:
+          # no pending-launch visual state, only hover magnification);
+          # the window is focused as soon as it maps
+          # (tryFulfillPendingLaunchFocus). Re-verified against the
+          # v5.6.0 source (2026-12-03 sweep; unchanged since v5.4.1).
           launch_apps_as_systemd_services = false;
           # Flat cards/popup borders off, panels anchored to the main bar
           # (user-tuned in Settings 2026-11-06, harvested). Type-to-launch
@@ -538,13 +538,16 @@ in
         # 2026-11-06; round 2 on 2026-11-07 softened it: hard clock shadow
         # off, on_surface ink, box-fit clock, capsule lifted to cy 640
         # with pill input; round 4 on 2026-11-15 grew the clock to ~110px
-        # and added the weather line). No per-widget scale or text widget
-        # exists for lockscreen
-        # widgets in v5.4.1 — pin now v5.5.0, re-verify before relying
-        # (validator warns `scale: unknown setting`;
-        # clock font stays hard-fixed at 4x body, so a small date line is
-        # not expressible — size only via the entry's box-fit) — geometry
-        # and style only. The geometry keys are editor-owned: the
+        # and added the weather line). Still no per-widget `scale` key
+        # for lockscreen widgets (validator warns `scale: unknown
+        # setting`; v5.6.0 source) and the clock font stays hard-fixed
+        # at 4x body — but a text widget DOES exist: the `label` type
+        # (already in v5.5.0, re-verified in v5.6.0 source:
+        # title/description/color/opacity/font_family/shadow settings,
+        # sizes hard-coded 1.5x body bold / 1x body, scaling with the
+        # widget box), so a small date line is expressible as its own
+        # label widget — geometry and style only. The geometry keys are
+        # editor-owned: the
         # widget editor re-saves them into the state layer, which wins over
         # this baseline — fine-tune live, harvest back here. Logical panel:
         # eDP-1 3072x1920 @ scale 2 => 1536x960, center cx=768. If a lock
