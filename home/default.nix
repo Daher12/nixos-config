@@ -10,6 +10,7 @@
   imports = [
     ./battery-refresh.nix
     ./browsers.nix
+    ./cnl2.nix
     ./git.nix
     ./niri.nix
     ./noctalia.nix

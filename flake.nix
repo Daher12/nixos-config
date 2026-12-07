@@ -206,6 +206,25 @@
               python3 -m unittest discover -s "$tests" -t "$tests" -v
               touch $out
             '';
+
+        # Battery for the CNL2 decryptor script (home/cnl2.py): wiki/zero/
+        # PKCS#7 vectors, form parsing, plus subprocess tests of the real
+        # HTTP service (direct-bind AND socket-activated via LISTEN_FDS,
+        # idle-exit included). Hermetic on ephemeral ports.
+        cnl2-tools =
+          pkgs.runCommand "cnl2-tools-battery"
+            {
+              nativeBuildInputs = [
+                pkgs.python3
+                pkgs.openssl
+              ];
+              CNL2_SRC = ./home/cnl2.py;
+              tests = ./tests/cnl2-tools;
+            }
+            ''
+              python3 -m unittest discover -s "$tests" -t "$tests" -v
+              touch $out
+            '';
       };
 
       # VM tests — run via `scripts/test-suite vm` (agent gate protocol in

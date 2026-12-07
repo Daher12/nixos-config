@@ -30,6 +30,9 @@
   home-manager.users.${mainUser}.custom = {
     mikrotikMcp.enable = false;
     windowsMcp.enable = true;
+    # Local Click'n'Load listener (home/cnl2.nix) — replaced the Brave
+    # "CNL Decryptor" extension (one less fingerprint surface, 2026-12-05).
+    cnl2.enable = true;
   };
 
   users = {

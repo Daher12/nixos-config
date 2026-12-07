@@ -33,7 +33,10 @@ in
 
       extensions = lib.mkOption {
         type = lib.types.listOf lib.types.str;
-        default = [ "hfmolcaikbnbminafcmeiejglbeelilh" ];
+        # "CNL Decryptor" (hfmolcaikbnbminafcmeiejglbeelilh) was removed
+        # 2026-12-05: superseded by the local cnl2 listener (home/cnl2.nix)
+        # — one less extension in the browser fingerprint.
+        default = [ ];
         description = "Chrome Web Store extension IDs";
       };
 
