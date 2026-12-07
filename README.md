@@ -73,6 +73,51 @@ Daily driver: encrypted, impermanence-wiped, secure-booted work machine.
   120→60 Hz panel switch on battery (both sessions). Hibernation works
   end-to-end (re-armed 2026-10-18 after the abort-detector fix; post-mortem
   in REPO_OVERVIEW).
+- **Click'n'Load:** hoster CNL buttons decrypt locally — a socket-activated
+  user listener impersonates JDownloader on `127.0.0.1:9666` (zero idle
+  footprint: cold-starts per click, exits after 5 min idle; stdlib Python +
+  openssl, no resident Python and no crypto package in the closure). Links
+  land in the clipboard, the journal and `http://127.0.0.1:9666/last`;
+  `cnl2-decrypt --html < form.html` one-shots pasted forms. No download
+  manager, no browser extension (Brave's CNL Decryptor was removed with it,
+  2026-12-05 — see `home/cnl2.nix`). Journal privacy: `CNL2_LOG_PASSWORD=0`
+  logs `<hidden>` instead of captured archive passwords. Expect a one-time
+  browser permission prompt (Local Network Access) on some sites — Chrome
+  has been rolling that out since 2025, Firefox ships its own LNA controls;
+  a clicked form-POST is the least-affected request class.
+
+  <details><summary><strong>CNL2 fallbacks (no daemon needed)</strong></summary>
+
+  One-shot CLI (works while the service is off):
+
+  ```bash
+  cnl2-decrypt --html < cnl-form.html   # paste the page's CNL2 form
+  ```
+
+  No-build openssl one-liner (any machine with openssl; handles both CNL2
+  padding styles — PKCS#7 never errors mid-stream here because we decrypt
+  with `-nopad` and strip in post):
+
+  ```bash
+  key=$(grep -oE '[0-9a-f]{32}' <<< "$jk" | head -n1)
+  printf '%s' "$crypted" | tr ' ' '+' | base64 -d \
+    | openssl enc -d -aes-128-cbc -K "$key" -iv "$key" -nopad | tr -d '\0'
+  ```
+
+  Bookmarklet (zero footprint; WebCrypto needs an HTTPS page, strict CSP
+  may block it, the CNL2 form must still be in the DOM — otherwise use the
+  daemon). The append-random-block retry makes WebCrypto's PKCS#7-only
+  decrypt handle zero-padded payloads:
+
+  ```javascript
+  javascript:(async()=>{try{const f=[...document.forms].find(x=>/addcrypted2|\/flash\/add/i.test(x.action))||document;const v=n=>f.querySelector(`[name="${n}"]`)?.value||'';const urls=v('urls'),jk=v('jk'),crypted=v('crypted'),pw=v('passwords');let out='';if(urls)out=urls;else if(jk&&crypted){const h=(jk.match(/return\s*\(?\s*['"]([0-9a-f]+)['"]/i)||[])[1];if(!h)throw Error('no jk key');const key=Uint8Array.from(h.match(/../g),x=>parseInt(x,16));const ct=Uint8Array.from(atob(crypted.replace(/ /g,'+')),c=>c.charCodeAt(0));if(!crypto.subtle)throw Error('WebCrypto unavailable (needs HTTPS)');const k=await crypto.subtle.importKey('raw',key,'AES-CBC',false,['decrypt']);try{const p=await crypto.subtle.decrypt({name:'AES-CBC',iv:key},k,ct);out=new TextDecoder().decode(p)}catch(e){}if(!out){const r=new Uint8Array(16);for(let i=0;i<2000&&!out;i++){crypto.getRandomValues(r);const b=new Uint8Array(ct.length+16);b.set(ct);b.set(r,ct.length);try{const p=await crypto.subtle.decrypt({name:'AES-CBC',iv:key},k,b);out=new TextDecoder().decode(p.slice(0,ct.length))}catch(e){}}}if(!out)throw Error('decrypt failed')}else{throw Error('no urls/jk+crypted in page')}const m=out.match(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\//);if(m)out=out.slice(m.index);out=out.replace(/[\s\p{Cc}]+/gu,'\n').trim();if(!out)throw Error('no links found');try{await navigator.clipboard.writeText(out);alert('CNL2: copied '+out.split('\n').length+' link(s)')}catch(e){prompt('CNL2 links',out)}if(pw)prompt('CNL2 password (links are in the clipboard)',pw)}catch(e){alert('CNL2: '+e.message)}})()
+  ```
+
+  (The original bookmarklet's `fetch('/last')` fallback branch is dropped:
+  the listener deliberately sends no CORS headers, so a website page could
+  never read the captured links anyway.)
+
+  </details>
 - **Virtualization:** libvirt/QEMU with virt-manager, SPICE USB redirection,
   a per-guest launcher with DHCP-reserved IP (`features.virtualization.guests`
   — currently one Windows 11 guest).
