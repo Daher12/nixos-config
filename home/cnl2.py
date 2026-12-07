@@ -52,7 +52,8 @@ NOTIFY_SEND = os.environ.get("CNL2_NOTIFY_SEND") or shutil.which("notify-send")
 MAX_BODY = 1024 * 1024
 
 JK_RE = re.compile(r"""return\s*\(?\s*['"]([0-9a-fA-F]+)['"]""")
-HEX_RE = re.compile(r"[0-9a-fA-F]{32}")
+# 64-hex before 32-hex: AES-256 keys must not be matched as half-keys.
+HEX_RE = re.compile(r"[0-9a-fA-F]{64}|[0-9a-fA-F]{32}")
 URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://\S+")
 CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]+")
 
@@ -81,17 +82,18 @@ LAST_REQUEST = time.monotonic()
 
 
 def parse_jk(jk):
+    """Extract the AES key: 32 hex chars (AES-128) or 64 (AES-256)."""
     match = JK_RE.search(jk)
-    if match and len(match.group(1)) == 32:
+    if match and len(match.group(1)) in (32, 64):
         hex_key = match.group(1)
     else:
         match = HEX_RE.search(jk)
         if not match:
-            raise ValueError("no 32-hex-digit key found in jk")
+            raise ValueError("no 32/64-hex-digit key found in jk")
         hex_key = match.group(0)
     key = bytes.fromhex(hex_key)
-    if len(key) != 16:
-        raise ValueError(f"key must be 16 bytes, got {len(key)}")
+    if len(key) not in (16, 32):
+        raise ValueError(f"key must be 16 or 32 bytes, got {len(key)}")
     return key
 
 
@@ -104,7 +106,7 @@ def _aes_cbc_decrypt(key, iv, data):
                 OPENSSL,
                 "enc",
                 "-d",
-                "-aes-128-cbc",
+                f"-aes-{len(key) * 8}-cbc",
                 "-K",
                 key.hex(),
                 "-iv",
@@ -141,7 +143,8 @@ def decrypt(jk, crypted):
     if not raw or len(raw) % 16:
         raise ValueError("crypted is not a multiple of 16 bytes")
 
-    candidates = [(raw, key)]
+    # CNL2 rule: IV = key (its first 16 bytes — the whole key at 128).
+    candidates = [(raw, key[:16])]
     if len(raw) >= 32:
         # Some sites prepend the IV instead of using the key as IV.
         candidates.append((raw[16:], raw[:16]))
@@ -441,7 +444,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "POST":
             length = int(self.headers.get("Content-Length") or 0)
             if length > MAX_BODY:
-                raise TooLarge()
+                raise TooLarge(length)
             body = self.rfile.read(length) if length > 0 else b""
             ctype = self.headers.get("Content-Type") or ""
             if "multipart/form-data" in ctype.lower():
@@ -460,6 +463,10 @@ class Handler(BaseHTTPRequestHandler):
         LAST_REQUEST = time.monotonic()
 
         if not self._host_ok():
+            LOG.warning(
+                "403: Host %r not allowed (proxy bypass? port mismatch?)",
+                self.headers.get("Host") or "<none>",
+            )
             # The request body stays unread: this connection must not be
             # reused for a keep-alive next request.
             self.close_connection = True
@@ -468,7 +475,12 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             path, fields = self._read_form()
-        except TooLarge:
+        except TooLarge as exc:
+            LOG.warning(
+                "413: request body of %s bytes exceeds the %d-byte cap",
+                exc.args[0],
+                MAX_BODY,
+            )
             # Same: the body was never read.
             self.close_connection = True
             self._send(413, "payload too large\n")
@@ -514,6 +526,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 result = make_result(fields)
             except ValueError as exc:
+                LOG.warning("400 /decrypt: %s", exc)
                 self._send(400, f"error: {exc}\n")
                 return
             self._send(200, format_text(result) + "\n")
@@ -523,6 +536,16 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 result = make_result(fields)
             except ValueError as exc:
+                # The 2026-12-08 live case: a silent 400 made "clicked,
+                # nothing happened" undiagnosable — always surface why,
+                # with the jk verbatim (a public value the page sent).
+                LOG.warning(
+                    "400 %s: %s (source=%s, jk=%.80r)",
+                    path,
+                    exc,
+                    fields.get("source") or "-",
+                    fields.get("jk") or "",
+                )
                 self._send(400, f"failed: {exc}\r\n")
                 return
             capture(result)

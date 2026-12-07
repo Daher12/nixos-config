@@ -11,6 +11,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -33,9 +34,9 @@ OBFUSCATED_JK = (
 )
 
 
-def openssl_enc(key, iv, data):
+def openssl_enc(key, iv, data, cipher="aes-128-cbc"):
     return subprocess.run(
-        [cnl2.OPENSSL, "enc", "-aes-128-cbc", "-K", key.hex(),
+        [cnl2.OPENSSL, "enc", f"-{cipher}", "-K", key.hex(),
          "-iv", iv.hex(), "-nopad"],
         input=data, capture_output=True, check=True,
     ).stdout
@@ -82,6 +83,18 @@ class TestDecrypt(unittest.TestCase):
             input=URLS.encode(), capture_output=True, check=True,
         ).stdout
         self.assertEqual(cnl2.decrypt(JK, base64.b64encode(raw).decode()), URLS)
+
+    @unittest.skipUnless(cnl2.OPENSSL, "openssl not on PATH")
+    def test_aes256(self):
+        # 64-hex jk = AES-256, IV = key[:16].
+        key = bytes(range(32))
+        jk = f"function f(){{ return '{key.hex()}';}}"
+        raw = openssl_enc(
+            key, key[:16], zero_pad(URLS.encode()), cipher="aes-256-cbc"
+        )
+        self.assertEqual(
+            cnl2.decrypt(jk, base64.b64encode(raw).decode()), URLS
+        )
 
     @unittest.skipUnless(cnl2.OPENSSL, "openssl not on PATH")
     def test_prepended_iv_candidate(self):
@@ -182,6 +195,13 @@ def _free_port():
 
 def _service_env(port, extra):
     env = os.environ.copy()
+    # Isolate state writes: a Dec-6 run leaked the real XDG_RUNTIME_DIR
+    # in here and polluted /run/user/<uid>/cnl2 (user-visible /last). Pin
+    # it to a throwaway dir. INVOCATION_ID is forced per-case below
+    # (TestOoBRestart) because this harness itself runs under a systemd
+    # unit on yoga — children would otherwise inherit it.
+    env["XDG_RUNTIME_DIR"] = tempfile.mkdtemp(prefix="cnl2-test-xdg-")
+    env["INVOCATION_ID"] = ""
     env.update(
         {
             "CNL2_PORT": str(port),
@@ -300,7 +320,14 @@ class TestService(unittest.TestCase):
             time.sleep(0.2)
         self.assertIsNotNone(self.proc.poll(), "service did not idle-exit")
         self.assertEqual(self.proc.returncode, 0)
-        self.assertIn("idle for 2s", self.proc.stdout.read().decode())
+        log = self.proc.stdout.read().decode()
+        self.assertIn("idle for 2s", log)
+        # The 2026-12-08 live case: 400/403/413 must be diagnosable in the
+        # journal, never silent — the flow above produced one of each.
+        self.assertIn("400 /flash/addcrypted2", log)
+        self.assertIn("fromCharCode", log)
+        self.assertIn("413", log)
+        self.assertIn("403", log)
 
 
 class TestOoBRestart(unittest.TestCase):
