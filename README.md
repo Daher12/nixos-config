@@ -81,10 +81,17 @@ Daily driver: encrypted, impermanence-wiped, secure-booted work machine.
   `cnl2-decrypt --html < form.html` one-shots pasted forms. No download
   manager, no browser extension (Brave's CNL Decryptor was removed with it,
   2026-12-05 — see `home/cnl2.nix`). Journal privacy: `CNL2_LOG_PASSWORD=0`
-  logs `<hidden>` instead of captured archive passwords. Expect a one-time
-  browser permission prompt (Local Network Access) on some sites — Chrome
-  has been rolling that out since 2025, Firefox ships its own LNA controls;
-  a clicked form-POST is the least-affected request class.
+  logs `<hidden>` instead of captured archive passwords. Browser gate
+  (Chromium ≥146 / Brave, verified live 2026-12-08): loopback requests
+  need the per-site permission **"Apps on device"** — a separate grant
+  from the "Local network" prompt (granting that one is NOT enough, and a
+  dismissed prompt leaves nothing allowed). Per hoster origin: icon left
+  of the address bar → Site settings → Apps on device → Allow → reload
+  (direct route: `brave://settings/content/siteDetails?site=https://<hoster>`;
+  the grant persists with the Brave profile, `hosts/yoga/home.nix`).
+  Firefox ≥153 calls it "Device apps and services". Every request is
+  INFO-logged with its page origin — `journalctl --user -u cnl2 -o cat`
+  shows which origin needs the grant and whether a capture succeeded.
 
   <details><summary><strong>CNL2 fallbacks (no daemon needed)</strong></summary>
 

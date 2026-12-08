@@ -400,7 +400,15 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
-        LOG.debug("%s %s", self.address_string(), fmt % args)
+        # One INFO line per request incl. status: "did anything reach us,
+        # and from which page?" must be answerable from the journal (the
+        # 2026-12-08 Brave permission hunt). Referer/Origin name the page —
+        # that origin is what needs the Brave "Apps on device" permission.
+        # self.headers may not exist for malformed request lines (send_error
+        # before parsing) — log without the origin then.
+        headers = getattr(self, "headers", None) or {}
+        where = headers.get("Referer") or headers.get("Origin") or "-"
+        LOG.info("%s %s (%s)", self.address_string(), fmt % args, where)
 
     def _send(self, status, body, content_type="text/plain; charset=utf-8"):
         # Deliberately NO Access-Control-Allow-* here: CNL needs none of it

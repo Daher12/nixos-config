@@ -266,6 +266,7 @@ class TestService(unittest.TestCase):
             "/flash/addcrypted2",
             {"jk": JK, "crypted": WIKI_CRYPTED, "passwords": "testpw",
              "source": "http://hoster.example/"},
+            headers={"Referer": "https://page.example/folder/123"},
         )
         self.assertEqual(status, 200)
         self.assertNotIn("Access-Control-Allow-Origin", headers)
@@ -314,6 +315,17 @@ class TestService(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertEqual(headers.get("Connection"), "close")
 
+        # OPTIONS is unsupported — upstream (pyLoad/JD) has no CORS and no
+        # preflight handling either; must be 501 AND leave a log line now.
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/flash/addcrypted2", method="OPTIONS"
+        )
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            raise AssertionError("OPTIONS unexpectedly succeeded")
+        except urllib.error.HTTPError as err:
+            self.assertEqual(err.code, 501)
+
         # Idle watchdog: clean exit inside ~2s + margin.
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and self.proc.poll() is None:
@@ -322,8 +334,15 @@ class TestService(unittest.TestCase):
         self.assertEqual(self.proc.returncode, 0)
         log = self.proc.stdout.read().decode()
         self.assertIn("idle for 2s", log)
-        # The 2026-12-08 live case: 400/403/413 must be diagnosable in the
-        # journal, never silent — the flow above produced one of each.
+        # Every request is visible at INFO now, with its page origin where
+        # present — "did the click reach us?" is a journal read (the
+        # 2026-12-08 Brave permission hunt).
+        self.assertIn('"GET /jdcheck.js HTTP/1.1" 200', log)
+        self.assertIn('"POST /flash/addcrypted2 HTTP/1.1" 200', log)
+        self.assertIn('"GET /last HTTP/1.1" 200', log)
+        self.assertIn("page.example", log)  # Referer of the wiki-vector POST
+        self.assertIn('"OPTIONS /flash/addcrypted2 HTTP/1.1" 501', log)
+        # The 400/403/413 from the flow above must be diagnosable too.
         self.assertIn("400 /flash/addcrypted2", log)
         self.assertIn("fromCharCode", log)
         self.assertIn("413", log)
