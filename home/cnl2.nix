@@ -73,6 +73,10 @@ in
           "127.0.0.1:${toString cfg.port}"
           "[::1]:${toString cfg.port}"
         ];
+        # Best-effort: keep the v4 listener alive if the v6 bind hiccups
+        # (Brave review 2026-12-09; a hard IPv6-off host would still fail
+        # the whole unit — acceptable, yoga has IPv6).
+        FreeBind = true;
       };
       Install.WantedBy = [ "graphical-session.target" ];
     };

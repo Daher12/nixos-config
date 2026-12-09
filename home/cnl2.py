@@ -54,7 +54,7 @@ MAX_BODY = 1024 * 1024
 JK_RE = re.compile(r"""return\s*\(?\s*['"]([0-9a-fA-F]+)['"]""")
 # 64-hex before 32-hex: AES-256 keys must not be matched as half-keys.
 HEX_RE = re.compile(r"[0-9a-fA-F]{64}|[0-9a-fA-F]{32}")
-URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://\S+")
+URL_RE = re.compile(r"(?:[a-zA-Z][a-zA-Z0-9+.-]*://|magnet:)\S+")
 CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]+")
 
 
@@ -163,17 +163,15 @@ def decrypt(jk, crypted):
                 # (A prepended-IV payload decrypted with IV=key yields junk
                 # + the real URLs; the correct candidate starts clean.)
                 return text
-            if "://" in text:
-                if partial is None:
-                    partial = text
-            elif fallback is None and text.strip():
-                fallback = text
+            if "://" in text and partial is None:
+                partial = text
 
     if partial is not None:
         return partial
-    if fallback is not None:
-        return fallback
-    raise ValueError("could not decode decrypted payload")
+    # A wrong key latin-1-decodes to *something* — never accept text
+    # without a URL in it as success (Brave review 2026-12-09: the old
+    # fallback put garbage on the clipboard with a 200).
+    raise ValueError("decrypted payload contains no URL (wrong key?)")
 
 
 def extract_urls(text):
@@ -192,9 +190,8 @@ def extract_urls(text):
             if url not in seen:
                 seen.add(url)
                 urls.append(url)
-
-    if not urls:
-        urls = [line.strip() for line in text.splitlines() if line.strip()]
+    # No line-fallback: non-URL text is junk (wrong key or a hostile
+    # urls= payload) — make_result raises "no links found" on [].
     return urls
 
 
@@ -371,33 +368,30 @@ def parse_multipart(body, content_type):
         return {}
     boundary = b"--" + match.group(1).encode()
     fields = {}
-    for part in body.split(boundary):
-        part = part.strip(b"\r\n-")
+    # Strip exactly the framing CRLF around each part — a blanket
+    # strip(b"\r\n-") ate trailing dashes from values ("abc-" → "abc",
+    # Brave review 2026-12-09).
+    for part in body.split(boundary)[1:]:
+        if part.startswith(b"--"):
+            break  # closing boundary marker
+        part = part.removeprefix(b"\r\n").removesuffix(b"\r\n")
         if not part or b"\r\n\r\n" not in part:
             continue
         head, value = part.split(b"\r\n\r\n", 1)
         name = re.search(rb'name="([^"]+)"', head)
         if name:
             fields[name.group(1).decode("utf-8", "replace")] = (
-                value.rstrip(b"\r\n").decode("utf-8", "replace")
+                value.decode("utf-8", "replace")
             )
     return fields
-
-
-def add_success_html():
-    # JD closes the submit target after adding; mimic that so hosters that
-    # render the response in a visible tab don't leave it hanging.
-    return (
-        "<!doctype html><html><head><meta charset='utf-8'>"
-        "<title>Links added</title>"
-        "<script>try { window.close(); } catch (e) {}</script></head>"
-        "<body><p>Links captured. You can close this tab.</p></body></html>"
-    )
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "cnl2/1.0"
     protocol_version = "HTTP/1.1"
+    # Caps idle keep-alive connections (we speak HTTP/1.1) and bounds how
+    # long server_close() waits on in-flight handlers at idle exit.
+    timeout = 15
 
     def log_message(self, fmt, *args):
         # One INFO line per request incl. status: "did anything reach us,
@@ -410,11 +404,21 @@ class Handler(BaseHTTPRequestHandler):
         where = headers.get("Referer") or headers.get("Origin") or "-"
         LOG.info("%s %s (%s)", self.address_string(), fmt % args, where)
 
-    def _send(self, status, body, content_type="text/plain; charset=utf-8"):
-        # Deliberately NO Access-Control-Allow-* here: CNL needs none of it
-        # (form POSTs into a hidden iframe and <script src> probes are not
-        # CORS-gated), and a wildcard ACAO would let any website read the
-        # captured links/passwords off /last and /last.json.
+    def _send(
+        self,
+        status,
+        body,
+        content_type="text/plain; charset=utf-8",
+        cors=False,
+    ):
+        # CORS policy (2026-12-08, replaces the blanket no-CORS rule):
+        # ACAO is echoed ONLY on /flash/add* responses when the request
+        # carried an Origin — those bodies are the JD-exact "success"
+        # line / the failure line, nothing sensitive, and the hoster page
+        # needs them to show its success state. /last, /last.json, / and
+        # /decrypt stay CORS-dark: no website may ever READ captured
+        # links/passwords. A passed preflight grants a capture
+        # (form-POSTs could always do that), never read access.
         data = body.encode("utf-8")
         self.send_response(status)
         if self.close_connection:
@@ -422,6 +426,17 @@ class Handler(BaseHTTPRequestHandler):
             # the client asked to close — tell the peer, keep-alive stays
             # honest.
             self.send_header("Connection", "close")
+        if cors:
+            origin = self.headers.get("Origin")
+            if origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                # An origin-conditional header: caches must not reuse an
+                # A-origin answer for a B-origin request.
+                self.send_header("Vary", "Origin")
+        # Explicit types everywhere; nothing gets sniffed into HTML, and
+        # per-capture state (/last*, /) is never cached.
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -554,10 +569,14 @@ class Handler(BaseHTTPRequestHandler):
                     fields.get("source") or "-",
                     fields.get("jk") or "",
                 )
-                self._send(400, f"failed: {exc}\r\n")
+                self._send(400, f"failed: {exc}\r\n", cors=True)
                 return
+            # Response first, capture after: the hoster page should not
+            # wait on the clipboard/notify subprocesses. Body is the
+            # JD-exact "success\r\n" — some hoster scripts check for that
+            # literal (exact matches included).
+            self._send(200, "success\r\n", cors=True)
             capture(result)
-            self._send(200, add_success_html(), "text/html; charset=utf-8")
             return
 
         if path == "/flash/addcrypted":
@@ -588,6 +607,53 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     do_POST = do_GET
+
+    def do_OPTIONS(self):
+        # CORS preflight. Real hoster helpers POST via fetch/XHR, so the
+        # browser preflights — hide.cx's "OPTIONS /flash/add" 501'd here
+        # until 2026-12-08 and the page showed "Links could not be
+        # transferred" BEFORE ever POSTing (upstream JD/pyLoad reject
+        # OPTIONS the same way). Answer the preflight so the POST goes
+        # out; read access stays controlled by _send (never on /last*).
+        global LAST_REQUEST
+        LAST_REQUEST = time.monotonic()
+
+        if not self._host_ok():
+            LOG.warning(
+                "403 preflight: Host %r not allowed",
+                self.headers.get("Host") or "<none>",
+            )
+            self.close_connection = True
+            self._send(403, "Forbidden\n")
+            return
+
+        requested = self.headers.get("Access-Control-Request-Headers")
+        LOG.info(
+            "preflight from %s: method=%s asks=%s",
+            self.headers.get("Origin") or "-",
+            self.headers.get("Access-Control-Request-Method") or "-",
+            requested or "-",
+        )
+        self.send_response(204)
+        origin = self.headers.get("Origin")
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        if requested:
+            self.send_header("Access-Control-Allow-Headers", requested)
+        # Legacy Private-Network draft header — ignored by browsers today,
+        # keeps the preflight valid if Chrome revives PNA enforcement.
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.send_header("Access-Control-Max-Age", "86400")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+class Server(ThreadingHTTPServer):
+    # Non-daemon request threads (block_on_close stays True): server_close()
+    # joins in-flight handlers, so an accepted capture can never be killed
+    # mid-request by the idle exit (Brave review 2026-12-09).
+    daemon_threads = False
 
 
 def index_html():
@@ -733,9 +799,7 @@ def _systemd_sockets():
 def _wrap_inherited(sock):
     # Adopt a systemd-passed listening socket: TCPServer would create its
     # own socket in __init__; close that one and swap in the inherited fd.
-    server = ThreadingHTTPServer(
-        ("127.0.0.1", PORT), Handler, bind_and_activate=False
-    )
+    server = Server(("127.0.0.1", PORT), Handler, bind_and_activate=False)
     server.socket.close()
     server.socket = sock
     return server
@@ -783,7 +847,7 @@ def serve():
     else:
         servers = []
         try:
-            servers.append(ThreadingHTTPServer(("127.0.0.1", PORT), Handler))
+            servers.append(Server(("127.0.0.1", PORT), Handler))
         except OSError as exc:
             if os.environ.get("INVOCATION_ID"):
                 # Spawned by systemd OUTSIDE socket activation (e.g. an
@@ -801,11 +865,11 @@ def serve():
             sys.exit(1)
         LOG.info("CNL2 decryptor listening on http://127.0.0.1:%d", PORT)
 
-        class ThreadingHTTPServer6(ThreadingHTTPServer):
+        class Server6(Server):
             address_family = socket.AF_INET6
 
         try:
-            server6 = ThreadingHTTPServer6(("::1", PORT), Handler)
+            server6 = Server6(("::1", PORT), Handler)
         except OSError:
             pass
         else:

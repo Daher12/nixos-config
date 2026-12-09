@@ -92,6 +92,11 @@ Daily driver: encrypted, impermanence-wiped, secure-booted work machine.
   Firefox ≥153 calls it "Device apps and services". Every request is
   INFO-logged with its page origin — `journalctl --user -u cnl2 -o cat`
   shows which origin needs the grant and whether a capture succeeded.
+  Note: pages with CNL buttons probe `/jdcheck.js` on load, so merely
+  visiting such a page cold-starts the listener (and its 5-min idle
+  timer) — it may run more often than you click; the same probe is how
+  any site can detect the listener, exactly as it can detect real
+  JDownloader.
 
   <details><summary><strong>CNL2 fallbacks (no daemon needed)</strong></summary>
 
@@ -123,8 +128,8 @@ Daily driver: encrypted, impermanence-wiped, secure-booted work machine.
   ```
 
   (The original bookmarklet's `fetch('/last')` fallback branch is dropped:
-  the listener deliberately sends no CORS headers, so a website page could
-  never read the captured links anyway.)
+  the listener keeps `/last` CORS-dark, so a website page could never read
+  the captured links anyway.)
 
   </details>
 - **Virtualization:** libvirt/QEMU with virt-manager, SPICE USB redirection,

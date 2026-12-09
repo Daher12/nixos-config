@@ -85,6 +85,17 @@ class TestDecrypt(unittest.TestCase):
         self.assertEqual(cnl2.decrypt(JK, base64.b64encode(raw).decode()), URLS)
 
     @unittest.skipUnless(cnl2.OPENSSL, "openssl not on PATH")
+    def test_wrong_key_raises(self):
+        # A valid key of the wrong value must 400, never produce clipboard
+        # junk (Brave review 2026-12-09: latin-1 decodes anything).
+        real = bytes(range(16))
+        wrong = bytes(range(16, 32))
+        raw = openssl_enc(real, real, zero_pad(URLS.encode()))
+        jk_wrong = f"function f(){{ return '{wrong.hex()}';}}"
+        with self.assertRaises(ValueError):
+            cnl2.decrypt(jk_wrong, base64.b64encode(raw).decode())
+
+    @unittest.skipUnless(cnl2.OPENSSL, "openssl not on PATH")
     def test_aes256(self):
         # 64-hex jk = AES-256, IV = key[:16].
         key = bytes(range(32))
@@ -148,8 +159,19 @@ class TestExtractUrls(unittest.TestCase):
             ["http://a/1", "http://a/2"],
         )
 
-    def test_plain_text_fallback(self):
-        self.assertEqual(cnl2.extract_urls("just some text"), ["just some text"])
+    def test_plain_text_rejected(self):
+        # Wrong-key junk / hostile urls= must not become "links": non-URL
+        # text extracts to [] → make_result raises (400, never clipboard).
+        self.assertEqual(cnl2.extract_urls("just some text"), [])
+        with self.assertRaises(ValueError):
+            cnl2.make_result({"urls": "just some text"})
+
+    def test_magnet_links(self):
+        # magnet: URIs have no scheme:// — still real links for JD.
+        self.assertEqual(
+            cnl2.extract_urls("http://a/1\nmagnet:?xt=urn:btih:XYZ"),
+            ["http://a/1", "magnet:?xt=urn:btih:XYZ"],
+        )
 
 
 class TestFormParser(unittest.TestCase):
@@ -186,6 +208,18 @@ class TestMultipart(unittest.TestCase):
         self.assertEqual(fields["jk"], JK)
         self.assertEqual(fields["crypted"], "AA+BB==")
 
+    def test_trailing_dashes_preserved(self):
+        # Blanket strip(b"\r\n-") ate value-final dashes ("abc-" → "abc",
+        # Brave review 2026-12-09).
+        body = (
+            "--BOUND\r\n"
+            'Content-Disposition: form-data; name="passwords"\r\n\r\n'
+            "abc--x-\r\n"
+            "--BOUND--\r\n"
+        ).encode()
+        fields = cnl2.parse_multipart(body, "multipart/form-data; boundary=BOUND")
+        self.assertEqual(fields["passwords"], "abc--x-")
+
 
 def _free_port():
     with socket.socket() as s:
@@ -199,13 +233,15 @@ def _service_env(port, extra):
     # in here and polluted /run/user/<uid>/cnl2 (user-visible /last). Pin
     # it to a throwaway dir. INVOCATION_ID is forced per-case below
     # (TestOoBRestart) because this harness itself runs under a systemd
-    # unit on yoga — children would otherwise inherit it.
+    # unit on yoga — children would otherwise inherit it. IDLE_TIMEOUT=5
+    # (not 2): under `nix flake check` everything runs in parallel and a
+    # >2s stall between requests once killed the service mid-flow.
     env["XDG_RUNTIME_DIR"] = tempfile.mkdtemp(prefix="cnl2-test-xdg-")
     env["INVOCATION_ID"] = ""
     env.update(
         {
             "CNL2_PORT": str(port),
-            "CNL2_IDLE_TIMEOUT": "2",
+            "CNL2_IDLE_TIMEOUT": "5",
             "CNL2_CLIPBOARD": "none",
             "CNL2_NOTIFY": "0",
             "CNL2_OPENSSL": cnl2.OPENSSL or "openssl",
@@ -242,14 +278,25 @@ class TestService(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
-        for _ in range(50):
+        for _ in range(60):
+            if cls.proc.poll() is not None:
+                break  # died at startup — report its log below
             try:
                 with socket.create_connection(("127.0.0.1", cls.port), 0.2):
                     break
             except OSError:
                 time.sleep(0.1)
         else:
-            raise AssertionError("service did not start listening")
+            cls.proc.kill()
+            raise AssertionError(
+                "service did not start listening; log:\n"
+                + cls.proc.stdout.read().decode()
+            )
+        if cls.proc.poll() is not None:
+            raise AssertionError(
+                "service died at startup; log:\n"
+                + cls.proc.stdout.read().decode()
+            )
 
     @classmethod
     def tearDownClass(cls):
@@ -266,12 +313,17 @@ class TestService(unittest.TestCase):
             "/flash/addcrypted2",
             {"jk": JK, "crypted": WIKI_CRYPTED, "passwords": "testpw",
              "source": "http://hoster.example/"},
-            headers={"Referer": "https://page.example/folder/123"},
+            headers={"Referer": "https://page.example/folder/123",
+                     "Origin": "https://page.example"},
         )
         self.assertEqual(status, 200)
-        self.assertNotIn("Access-Control-Allow-Origin", headers)
-        # JD-style success page closes the hoster's submit tab.
-        self.assertIn("window.close()", body.decode())
+        # CORS: flash responses echo the requesting Origin (so the helper
+        # page can read its success state); nothing else ever will.
+        self.assertEqual(headers.get("Access-Control-Allow-Origin"),
+                         "https://page.example")
+        self.assertEqual(headers.get("Vary"), "Origin")
+        # JD-exact body: hoster scripts check for the literal "success".
+        self.assertEqual(body.decode(), "success\r\n")
 
         status, _, body = _request(self.port, "/last")
         self.assertEqual(status, 200)
@@ -315,25 +367,51 @@ class TestService(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertEqual(headers.get("Connection"), "close")
 
-        # OPTIONS is unsupported — upstream (pyLoad/JD) has no CORS and no
-        # preflight handling either; must be 501 AND leave a log line now.
+        # CORS preflight (the hide.cx handshake, live 2026-12-08): OPTIONS
+        # with Origin → 204 with echoed Allow headers; the POST can follow.
         req = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}/flash/addcrypted2", method="OPTIONS"
+            f"http://127.0.0.1:{self.port}/flash/add",
+            method="OPTIONS",
+            headers={
+                "Origin": "https://page.example",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
         )
-        try:
-            urllib.request.urlopen(req, timeout=5)
-            raise AssertionError("OPTIONS unexpectedly succeeded")
-        except urllib.error.HTTPError as err:
-            self.assertEqual(err.code, 501)
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 204)
+            self.assertEqual(
+                resp.headers.get("Access-Control-Allow-Origin"),
+                "https://page.example",
+            )
+            self.assertEqual(
+                resp.headers.get("Access-Control-Allow-Headers"), "content-type"
+            )
+            self.assertIn("Access-Control-Allow-Methods", resp.headers)
+            self.assertIn("Access-Control-Max-Age", resp.headers)
 
-        # Idle watchdog: clean exit inside ~2s + margin.
-        deadline = time.monotonic() + 10
+        # /last stays CORS-dark even for the same origin: no website may
+        # ever read captured links/passwords.
+        status, headers, _ = _request(
+            self.port, "/last", headers={"Origin": "https://page.example"}
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+
+        # Idle watchdog: clean exit within a generous margin (sandbox load);
+        # on a miss, kill + drain so the assertion carries the child's log.
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline and self.proc.poll() is None:
             time.sleep(0.2)
-        self.assertIsNotNone(self.proc.poll(), "service did not idle-exit")
-        self.assertEqual(self.proc.returncode, 0)
+        exited_in_time = self.proc.poll() is not None
+        if not exited_in_time:
+            self.proc.kill()
         log = self.proc.stdout.read().decode()
-        self.assertIn("idle for 2s", log)
+        self.assertTrue(
+            exited_in_time, f"service did not idle-exit within 30s; log:\n{log}"
+        )
+        self.assertEqual(self.proc.returncode, 0, f"non-zero exit; log:\n{log}")
+        self.assertIn("idle for 5s", log)
         # Every request is visible at INFO now, with its page origin where
         # present — "did the click reach us?" is a journal read (the
         # 2026-12-08 Brave permission hunt).
@@ -341,7 +419,8 @@ class TestService(unittest.TestCase):
         self.assertIn('"POST /flash/addcrypted2 HTTP/1.1" 200', log)
         self.assertIn('"GET /last HTTP/1.1" 200', log)
         self.assertIn("page.example", log)  # Referer of the wiki-vector POST
-        self.assertIn('"OPTIONS /flash/addcrypted2 HTTP/1.1" 501', log)
+        self.assertIn('"OPTIONS /flash/add HTTP/1.1" 204', log)
+        self.assertIn("preflight from https://page.example", log)
         # The 400/403/413 from the flow above must be diagnosable too.
         self.assertIn("400 /flash/addcrypted2", log)
         self.assertIn("fromCharCode", log)
@@ -433,12 +512,18 @@ class TestSocketActivation(unittest.TestCase):
                 buf += chunk
         self.assertIn("jdownloader=true;", buf.decode())
 
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline and self.proc.poll() is None:
             time.sleep(0.2)
-        self.assertIsNotNone(self.proc.poll(), "service did not idle-exit")
-        self.assertEqual(self.proc.returncode, 0)
-        self.assertIn("inherited socket", self.proc.stdout.read().decode())
+        exited_in_time = self.proc.poll() is not None
+        if not exited_in_time:
+            self.proc.kill()
+        log = self.proc.stdout.read().decode()
+        self.assertTrue(
+            exited_in_time, f"service did not idle-exit within 30s; log:\n{log}"
+        )
+        self.assertEqual(self.proc.returncode, 0, f"non-zero exit; log:\n{log}")
+        self.assertIn("inherited socket", log)
 
 
 if __name__ == "__main__":
