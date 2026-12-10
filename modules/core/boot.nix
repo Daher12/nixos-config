@@ -48,17 +48,9 @@ in
       # `loglevel=3` param — the cmdline carried both, last one won.
       consoleLogLevel = lib.mkDefault 3;
       initrd = {
-        # 26.11 NOTE: this option is REMOVED with scripted stage 1
-        # (mkRemovedOptionModule in 26.11 stage-1.nix) — delete this line
-        # during the 26.11 update, then confirm silent hosts still boot
-        # quiet.
-        verbose = !cfg.silent;
         systemd = {
-          # initrd.systemd.enable is not set: true is the nixpkgs 26.05
-          # default (system/boot/systemd/initrd.nix), and impermanence sets
-          # it again where it matters. 26.11 NOTE: that enable option is
-          # REMOVED there too (mkRemovedOptionModule) — the impermanence
-          # input must be bumped past its setter before this flake evals.
+          # 26.11: boot.initrd.systemd.enable was removed — systemd stage 1
+          # is the only stage 1 now, so there is nothing to enable.
           services."systemd-cryptsetup@".after = lib.mkIf cfg.silent [ "plymouth-start.service" ];
           # For the two-step themes (bgrt/spinner), exclude
           # label-freetype.so / label-pango.so from the initrd. These were
@@ -133,8 +125,10 @@ in
           enable = lib.mkDefault (!sbActive);
           # No boot-time editor (upstream default is on): it lets anyone at
           # the console append arbitrary kernel params. Generations stay
-          # selectable; 26.11's boot.loader.systemd-boot.bootCounting adds
-          # automatic bad-generation rollback on top.
+          # selectable. On the Secure Boot laptops lanzaboote owns the loader,
+          # so nixpkgs' boot.loader.systemd-boot.bootCounting is inert there;
+          # its own automatic-rollback knob (boot.lanzaboote.bootCounting)
+          # stays off too — manual generation selection is the rollback path.
           editor = lib.mkDefault false;
           # Trims boot ENTRIES + ESP kernels only — it never removes
           # profile generations; store growth is bounded by the nix.gc

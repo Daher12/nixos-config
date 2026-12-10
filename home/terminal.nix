@@ -428,7 +428,7 @@ in
     (lib.mkIf cfg.utilities.fastfetch {
       programs.fastfetch = {
         enable = true;
-        package = pkgs.fastfetch.minimal;
+        package = pkgs.fastfetch-unwrapped;
       };
     })
 

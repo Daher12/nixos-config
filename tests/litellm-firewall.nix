@@ -18,12 +18,16 @@
       imports = [ litellmModule ];
 
       # Static test config; production uses a sops-rendered path instead.
+      # litellm 1.104+ refuses to start without auth, so even this static
+      # config needs a master_key.
       environment.etc."litellm-test-config.yaml".text = ''
         model_list:
           - model_name: test-model
             litellm_params:
               model: openai/test
               api_key: dummy
+        general_settings:
+          master_key: sk-test-0123456789
       '';
 
       features.litellm = {

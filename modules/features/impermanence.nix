@@ -123,8 +123,8 @@ in
     '';
 
     boot.initrd.systemd = {
-      enable = true;
-
+      # 26.11: the enable option is gone (systemd stage 1 is the only
+      # stage 1); storePaths/services below remain valid.
       storePaths = [
         "${pkgs.btrfs-progs}/bin/btrfs"
         "${pkgs.util-linux}/bin/mount"

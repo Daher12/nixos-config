@@ -11,11 +11,13 @@
     alsa.enable = lib.mkDefault true;
     alsa.support32Bit = lib.mkDefault true;
     pulse.enable = lib.mkDefault true;
-    jack.enable = lib.mkDefault true;
-    # Only the ceiling is pinned: rate 48000 / quantum 1024 are PipeWire
-    # defaults, and min-quantum was dropped (2026-12-10 review) so
-    # jack-enable'd clients can go low-latency; the cap stops a client from
-    # ballooning the graph to the 8192 default (~171 ms at 48 kHz).
+    # jack.enable dropped for 26.11: upstream deprecated it (it injects a
+    # global LD_LIBRARY_PATH). No JACK client exists in the fleet; a future
+    # one uses the `pw-jack` wrapper instead.
+    # Only the ceiling is pinned: rate 48000 / quantum 1024 are the
+    # PipeWire defaults so clients can keep their low-latency defaults;
+    # the cap stops a client from ballooning the graph to the 8192 default
+    # (~171 ms at 48 kHz).
     extraConfig.pipewire."10-clock-max-quantum" = {
       "context.properties" = {
         "default.clock.max-quantum" = 2048;

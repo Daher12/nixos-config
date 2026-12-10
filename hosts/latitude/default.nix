@@ -115,7 +115,7 @@ in
   services = {
     # thermald comes from hardware.intel-gpu (mkDefault)
 
-    journald.extraConfig = "SystemMaxUse=100M";
+    journald.settings.Journal.SystemMaxUse = "100M";
   };
 
   # --- Swap ---

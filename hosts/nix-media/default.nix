@@ -198,7 +198,7 @@ in
     pkgs.unzip
     pkgs.ox
     pkgs.btop
-    pkgs.fastfetch.minimal
+    pkgs.fastfetch-unwrapped
   ];
 
   networking = {
@@ -280,14 +280,16 @@ in
   '';
 
   services = {
-    journald.extraConfig = ''
-      Storage=persistent
-      SystemMaxUse=500M
-      SystemMaxFileSize=50M
-      MaxRetentionSec=2592000
-      RateLimitInterval=30s
-      RateLimitBurst=1000
-    '';
+    # 26.11: journald.extraConfig → settings.Journal; RateLimitInterval
+    # was renamed RateLimitIntervalSec.
+    journald.settings.Journal = {
+      Storage = "persistent";
+      SystemMaxUse = "500M";
+      SystemMaxFileSize = "50M";
+      MaxRetentionSec = "2592000";
+      RateLimitIntervalSec = "30s";
+      RateLimitBurst = "1000";
+    };
 
     # sshd hardening + key-only auth via core.openssh
     # (PasswordAuthentication/PermitRootLogin/UseDns off,

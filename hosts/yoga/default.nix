@@ -52,7 +52,10 @@
 
   # --- Hardware & Boot ---
   boot = {
-    loader.timeout = 0;
+    # 3 (not 0) for the 26.11 upgrade boot: the old and new generations both
+    # need to be reachable in the menu if 26.11 misbehaves. Restore 0 in the
+    # post-upgrade cleanup commit.
+    loader.timeout = 3;
     # Resume device for hibernation: the LUKS device holding the swapfile
     # (/var/lib/swap/swapfile). Kernel param `resume` comes from this; the
     # btrfs-specific `resume_offset` is set in features.kernel.extraParams.
@@ -552,17 +555,16 @@
       ];
       files = [
         "/etc/machine-id"
-        {
-          file = "/etc/ssh/ssh_host_ed25519_key";
-          parentDirectory.mode = "0755";
-        }
-        "/etc/ssh/ssh_host_ed25519_key.pub"
-        {
-          file = "/etc/ssh/ssh_host_rsa_key";
-          parentDirectory.mode = "0755";
-        }
-        "/etc/ssh/ssh_host_rsa_key.pub"
-      ];
+      ]
+      # Derive from the openssh module's own key list so a new upstream
+      # host-key type (26.11 adds the ML-DSA hybrid key) persists without
+      # a second list to keep in sync. Without this the key regenerated on
+      # every boot (impermanence wipes /etc).
+      ++ map (k: {
+        file = k.path;
+        parentDirectory.mode = "0755";
+      }) config.services.openssh.hostKeys
+      ++ map (k: "${k.path}.pub") config.services.openssh.hostKeys;
     };
 
     persistence."/persist" = {

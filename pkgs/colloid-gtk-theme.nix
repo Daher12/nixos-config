@@ -2,7 +2,6 @@
   lib,
   stdenvNoCC,
   fetchFromGitHub,
-  gtk-engine-murrine,
   jdupes,
   sassc,
   themeVariants ? [ ],
@@ -70,10 +69,8 @@ lib.checkListOfEnum "colloid-gtk-theme: theme variants"
       sassc
     ];
 
-    propagatedUserEnvPkgs = [
-      gtk-engine-murrine
-    ];
-
+    # No propagated gtk-engine-murrine: nixpkgs 26.11 removed it (GTK2
+    # dependency). Our runtime is GTK3/GTK4 only.
     postPatch = ''
       patchShebangs install.sh
     '';
