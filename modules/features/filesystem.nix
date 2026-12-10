@@ -97,11 +97,30 @@ in
       systemd.services.btrfs-balance = {
         description = "Monthly Btrfs balance";
         after = [ "local-fs.target" ];
-        serviceConfig.Type = "oneshot";
+        # Same guard rails as upstream btrfs-scrub: a balance running into a
+        # suspend cycle would wedge IO, and shutdown must not wait on one.
+        conflicts = [
+          "shutdown.target"
+          "sleep.target"
+        ];
+        before = [
+          "shutdown.target"
+          "sleep.target"
+        ];
+        serviceConfig = {
+          Type = "oneshot";
+          Nice = 19;
+          IOSchedulingClass = "idle";
+        };
         script = ''
           set -euo pipefail
+          # -dusage=10 only: metadata balance (-musage) is discouraged —
+          # btrfs-balance(8) says it "shouldn't typically be necessary", and
+          # rebalancing metadata frees the headroom INSIDE metadata chunks
+          # that keeps allocation working (btrfs dev position: "never balance
+          # metadata"; known to wedge filesystems into ENOSPC).
           ${lib.concatMapStringsSep "\n" (
-            fs: "${lib.getExe' pkgs.btrfs-progs "btrfs"} balance start -dusage=10 -musage=10 ${fs}"
+            fs: "${lib.getExe' pkgs.btrfs-progs "btrfs"} balance start -dusage=10 ${fs}"
           ) resolvedBalanceFs}
         '';
       };

@@ -19,7 +19,18 @@ in
     };
 
     settings = lib.mkOption {
-      type = lib.types.attrs;
+      # Same value types as upstream services.tlp.settings. Typed so
+      # conflicting definitions fail at eval time — plain attrs merges
+      # silently and quietly keeps the last value.
+      type = lib.types.attrsOf (
+        lib.types.oneOf [
+          lib.types.bool
+          lib.types.int
+          lib.types.float
+          lib.types.str
+          (lib.types.listOf lib.types.str)
+        ]
+      );
       default = { };
       description = "TLP configuration settings";
     };
@@ -43,8 +54,9 @@ in
           # governor. Both fleet laptops run pstate active.
           CPU_SCALING_GOVERNOR_ON_AC = lib.mkDefault "powersave";
           CPU_SCALING_GOVERNOR_ON_BAT = lib.mkDefault "powersave";
-          USB_AUTOSUSPEND = lib.mkDefault 1;
-          USB_EXCLUDE_AUDIO = lib.mkDefault 1;
+          # USB_AUTOSUSPEND / USB_EXCLUDE_AUDIO dropped 2026-12-10: 1 is
+          # TLP's own default for both (tlp.conf in the 1.9.1 store package)
+          # — pinning a default only keeps it from moving upstream.
         }
         cfg.settings
       ];

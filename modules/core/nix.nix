@@ -1,7 +1,6 @@
 {
   config,
   lib,
-  mainUser,
   ...
 }:
 
@@ -12,8 +11,14 @@ in
   options.core.nix = {
     trustedUsers = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [ mainUser ];
-      description = "Users with root-equivalent nix access (trust settings, substituters). root is appended by NixOS itself; headless hosts may narrow this to [ ].";
+      # [ ] fleet-wide since the 2026-12-10 review: trusting the main user
+      # lets any process running as them make the daemon accept
+      # user-supplied substituters/keys — a no-sudo store-write path that
+      # undid the sudo hardening. Deploys run ssh + sudo on the target and
+      # nix-media already narrowed this itself; re-add per host only if a
+      # `nix copy --to`-style workflow needs it. root is appended by NixOS.
+      default = [ ];
+      description = "Users with root-equivalent nix access (trust settings, substituters). root is appended by NixOS itself.";
     };
 
     gc = {
@@ -66,20 +71,20 @@ in
         min-free = 5368709120;
         max-free = 21474836480;
 
-        # cache.nixos.org and its key are appended by NixOS itself
-        # (nixos/modules/config/nix.nix: substituters via mkAfter) — the old
-        # plain definitions here made the generated nix.conf carry both twice.
-        # mkForce keeps our order (official cache first) without the dupes.
-        substituters = lib.mkForce [
-          "https://cache.nixos.org"
+        # Only the two EXTRA caches here: NixOS itself appends
+        # cache.nixos.org (config/nix.nix: substituters via mkAfter, its key
+        # as a plain list), so these plain lists concat-merge with it — no
+        # dupes and no mkForce fighting future modules that add caches. The
+        # official cache lands LAST in substituters (mkAfter); the cost is
+        # two cheap 404s on nixpkgs paths before the official hit.
+        substituters = [
           "https://nix-community.cachix.org"
           # Noctalia shell + greeter (flake inputs noctalia/noctalia-greeter,
           # yoga-niri): hits only because the inputs carry NO nixpkgs follows.
           "https://noctalia.cachix.org"
         ];
 
-        trusted-public-keys = lib.mkForce [
-          "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
+        trusted-public-keys = [
           "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
           "noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4="
         ];
@@ -89,9 +94,8 @@ in
         connect-timeout = 5;
         download-attempts = 3;
 
-        keep-derivations = false;
-        keep-outputs = false;
-
+        # keep-derivations/keep-outputs removed 2026-12-10: false is the nix
+        # built-in default for both.
         log-lines = lib.mkDefault 25;
         accept-flake-config = false;
         flake-registry = "";

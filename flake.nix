@@ -133,6 +133,26 @@
       # Kept locally only to satisfy formatter and check derivations
       system = "x86_64-linux";
 
+      # Only the .nix files, for the lint checks: a docs/scripts-only edit
+      # must not rebuild or re-run the linters, and their store input stays
+      # tiny instead of the whole tree.
+      nixFiles = nixpkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = nixpkgs.lib.fileset.fileFilter (file: file.hasExt "nix") ./.;
+      };
+
+      # The four mnamer Python modules as one store path (see
+      # mnamer-python-lib in the overlay below).
+      mnamerPythonSrc = nixpkgs.lib.fileset.toSource {
+        root = ./modules/features;
+        fileset = nixpkgs.lib.fileset.unions [
+          ./modules/features/mnamer-ui.py
+          ./modules/features/media-provider.py
+          ./modules/features/media-doer.py
+          ./modules/features/mnamer-tools.py
+        ];
+      };
+
       # Overlays shared between the local pkgs (for formatter/checks) and NixOS modules
       colloidFluentOverlays = [
         (final: _prev: {
@@ -145,12 +165,14 @@
           mnamer = final.callPackage ./pkgs/mnamer.nix { };
           # Python library shared by mnamer-tools + doer. No mnamer inside,
           # so `doer` stays independent. Underscore names = importable.
+          # Single fileset source: interpolating the four files directly
+          # would put four single-file store paths into the closure first.
           mnamer-python-lib = final.runCommand "mnamer-python-lib" { } ''
             mkdir -p $out
-            cp ${./modules/features/mnamer-ui.py} $out/mnamer_ui.py
-            cp ${./modules/features/media-provider.py} $out/media_provider.py
-            cp ${./modules/features/media-doer.py} $out/media_doer.py
-            cp ${./modules/features/mnamer-tools.py} $out/mnamer_tools.py
+            cp ${mnamerPythonSrc}/mnamer-ui.py $out/mnamer_ui.py
+            cp ${mnamerPythonSrc}/media-provider.py $out/media_provider.py
+            cp ${mnamerPythonSrc}/media-doer.py $out/media_doer.py
+            cp ${mnamerPythonSrc}/mnamer-tools.py $out/mnamer_tools.py
           '';
         })
       ];
@@ -182,16 +204,16 @@
       # CI/Lint Checks
       checks.${system} = {
         statix = pkgs.runCommand "statix-check" {
-          buildInputs = [ pkgs.statix ];
-        } "statix check ${self} && touch $out";
+          nativeBuildInputs = [ pkgs.statix ];
+        } "statix check ${nixFiles} && touch $out";
 
         deadnix = pkgs.runCommand "deadnix-check" {
-          buildInputs = [ pkgs.deadnix ];
-        } "deadnix --fail ${self} && touch $out";
+          nativeBuildInputs = [ pkgs.deadnix ];
+        } "deadnix --fail ${nixFiles} && touch $out";
 
         nixfmt = pkgs.runCommand "nixfmt-check" {
-          buildInputs = [ pkgs.nixfmt ];
-        } "find ${self} -name '*.nix' -exec nixfmt --check {} + && touch $out";
+          nativeBuildInputs = [ pkgs.nixfmt ];
+        } "find ${nixFiles} -name '*.nix' -exec nixfmt --check {} + && touch $out";
 
         # In-process battery for the mnamer-tools/doer Python tools: fake
         # mnamer + canned TVMaze JSON, real renames in a /tmp lane. Hermetic.

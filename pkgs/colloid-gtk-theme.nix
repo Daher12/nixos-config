@@ -81,12 +81,15 @@ lib.checkListOfEnum "colloid-gtk-theme: theme variants"
     installPhase = ''
       runHook preInstall
 
+      # No --libadwaita: upstream's flag installs gtk-4.0 into $HOME/.config,
+      # which the sandbox HOME="$TMPDIR" discards. The --dest install still
+      # compiles gtk-4.0/{gtk,gtk-dark}.css into each theme dir — the piece
+      # home/theme.nix's runtime symlink farm consumes.
       name= HOME="$TMPDIR" ./install.sh \
         ${lib.optionalString (themeVariants != [ ]) "--theme " + toString themeVariants} \
         ${lib.optionalString (colorVariants != [ ]) "--color " + toString colorVariants} \
         ${lib.optionalString (sizeVariants != [ ]) "--size " + toString sizeVariants} \
         ${lib.optionalString (tweaks != [ ]) "--tweaks " + toString tweaks} \
-        --libadwaita \
         --dest $out/share/themes
 
       jdupes --quiet --link-soft --recurse $out/share

@@ -1,39 +1,36 @@
 {
   lib,
-  stdenv,
   buildNpmPackage,
   fetchurl,
 }:
+
 let
   version = "1.18.0";
-  # Two derivations because the npm registry tarball ships no
-  # package-lock.json (npm pack drops it), and buildNpmPackage's
-  # npmDepsHash fingerprinting requires one. The lockfile is vendored in
-  # this directory (from the package's repo at the tagged version) and
-  # injected into the unpacked tarball before the npm build runs.
-  srcWithLock = stdenv.mkDerivation {
-    pname = "mikromcp-src";
-    inherit version;
-    src = fetchurl {
-      url = "https://registry.npmjs.org/mikromcp/-/mikromcp-${version}.tgz";
-      hash = "sha256-KtUS0kp4jPK0lndMZcBXl53NAU28yKYZA9r5dusIoXo=";
-    };
-    dontBuild = true;
-    installPhase = ''
-      runHook preInstall
-      mkdir -p $out
-      tar -xzf $src --strip-components=1 -C $out
-      cp ${./mikromcp-package-lock.json} $out/package-lock.json
-      runHook postInstall
-    '';
-  };
 in
 buildNpmPackage {
   pname = "mikromcp";
   inherit version;
-  src = srcWithLock;
+
+  src = fetchurl {
+    url = "https://registry.npmjs.org/mikromcp/-/mikromcp-${version}.tgz";
+    hash = "sha256-KtUS0kp4jPK0lndMZcBXl53NAU28yKYZA9r5dusIoXo=";
+  };
+
+  # The npm registry tarball ships no package-lock.json (npm pack drops
+  # it), but the npmDepsHash fingerprinting needs one — vendored from the
+  # package's repo at the released commit. buildNpmPackage forwards
+  # postPatch into fetchNpmDeps, so this one copy feeds both the deps FOD
+  # and the build tree (no intermediate src derivation).
+  postPatch = ''
+    cp ${./mikromcp-package-lock.json} package-lock.json
+  '';
 
   npmDepsHash = "sha256-WEY9+Lj7sE7w1xuMSoslpGkNguiS2n7dwBwiPp+1NLk=";
+
+  # dist/main.js is a prebuilt bundle and only production deps are runtime
+  # imports — keep the dev toolchain (typescript/vitest/esbuild) out of the
+  # build tree's npm ci as well ($out never sees it: npmInstallHook prunes).
+  npmFlags = [ "--omit=dev" ];
 
   dontNpmBuild = true;
 

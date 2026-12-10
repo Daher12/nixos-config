@@ -82,24 +82,8 @@
         blacklist amdgpu
       '';
     };
-    kernelModules = [ "ryzen_smu" ];
-    # nixpkgs pins ryzen-smu at 2025-10-22, which predates the mainline x86
-    # cpuid API split in kernel 7.2 (the declarations moved out of the old
-    # include chain into asm/cpuid/api.h), so the module fails to build on
-    # any 7.2-based kernel — zen tracks 7.2 now too. Pin upstream's own fix
-    # (d298366, "Fix cpuid include on 7.2+ kernels", 2026-08-15);
-    # TODO(nixpkgs): drop this override once nixpkgs moves past it.
-    extraModulePackages = [
-      (config.boot.kernelPackages."ryzen-smu".overrideAttrs (_: {
-        version = "0.1.7-unstable-2026-08-15";
-        src = pkgs.fetchFromGitHub {
-          owner = "amkillam";
-          repo = "ryzen_smu";
-          rev = "d2983668300dd2a598e5a7dc40e71ce0678cc270";
-          hash = "sha256-OmEoycRO3hGkqueLa0i6AzmwMEbdkkPrwJkMyYxOTek=";
-        };
-      }))
-    ];
+    # ryzen_smu module + its kernel-7.2 build pin moved 2026-12-10 into
+    # modules/hardware/ryzen-tdp.nix — ryzenadj is the driver's only consumer.
     blacklistedKernelModules = [ "ipheth" ];
   };
 
@@ -214,11 +198,20 @@
     };
 
     # memoryPercent is the *uncompressed* capacity cap (nixpkgs docs: "doesn't define
-    # how much memory will be used"), so 100% of RAM costs only ~5-6 GiB actual RAM
-    # at lz4's ~2.5-3x ratio. 50% filled up with no release valve -> lockups.
+    # how much memory will be used"). 100% (14.8G logical) could hold ~9.25G of
+    # physical pool at 1.6x incompressible ratios — unbounded crowding of the page
+    # cache under VM-heavy pressure. 75% (11.1G logical) bounds that to ~6.9G
+    # (~4.4G at desktop 2.5x ratios) while the boundary stays graceful: a FULL
+    # zram device is skipped by the swap allocator, which fails over to the 16G
+    # disk swapfile. The 50%-era lockups were "no release valve" — the file now
+    # is one. A physical mem_limit/zram-resident-limit was evaluated and
+    # REJECTED 2026-12-10: the kernel turns pool-limit exhaustion into write
+    # I/O errors (zram_drv.c zram_can_store_page -> -ENOMEM -> BLK_STS_IOERR,
+    # failed_writes++), no overflow to lower-priority swap — reclaim churns
+    # while the file sits idle.
     zram = {
       enable = true;
-      memoryPercent = 100;
+      memoryPercent = 75;
     };
 
     filesystem = {
@@ -275,9 +268,9 @@
         # tlp-func-base; live AC/battery profile switching proves auto is on).
         # amd_pstate=active on the kernel cmdline (and TLP's own default)
         # already select the active cpufreq driver; CPU_SCALING_MIN_FREQ was
-        # dropped 2026-10-24 — it pinned the hardware floor (no-op).
-        CPU_SCALING_GOVERNOR_ON_AC = "powersave";
-        CPU_SCALING_GOVERNOR_ON_BAT = "powersave";
+        # dropped 2026-10-24 — it pinned the hardware floor (no-op). The
+        # CPU_SCALING_GOVERNOR_ON_AC/BAT="powersave" pair went 2026-12-10:
+        # identical to the feature module's mkDefault, no override value.
         CPU_ENERGY_PERF_POLICY_ON_AC = "balance_performance";
         CPU_ENERGY_PERF_POLICY_ON_BAT = "balance_power";
         PLATFORM_PROFILE_ON_AC = "performance";

@@ -37,9 +37,22 @@ in
         # nix-media, whose port 26 is deliberately reachable LAN-wide.
         KbdInteractiveAuthentication = lib.mkDefault false;
         PermitRootLogin = lib.mkDefault "no";
-        UseDns = lib.mkDefault false;
+        # UseDns not set: no is sshd's built-in default (since OpenSSH 6.8).
       };
     };
+
+    # mgmtLanCidr and openFirewall must agree: a set CIDR with the default
+    # openFirewall=true would open sshd on every interface while the
+    # LAN-scoped nftables rule merely looks restrictive. Hosts that want
+    # sshd LAN-wide (nix-media) set openFirewall = true explicitly.
+    services.openssh.openFirewall = lib.mkDefault (cfg.mgmtLanCidr == null);
+
+    assertions = [
+      {
+        assertion = cfg.mgmtLanCidr == null || config.networking.nftables.enable;
+        message = "core.openssh: mgmtLanCidr is set but networking.nftables.enable is false — the LAN-scoped accept rule is nftables-only and would be silently ignored.";
+      }
+    ];
 
     networking.firewall.extraInputRules =
       lib.mkIf (cfg.mgmtLanCidr != null && config.networking.nftables.enable)

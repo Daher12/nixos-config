@@ -65,7 +65,7 @@ in
     # real sshd (port 26, sshPort below — scripted fleet access; Tailscale
     # SSH's browser re-auth no longer blocks automation). Additive to any
     # imperative ~/.ssh/authorized_keys (see the option's description).
-    users.authorizedKeys = [ fleetKeys.dk-yoga ];
+    users.authorizedKeys = fleetKeys.users.dk;
   };
 
   roles.media = {
@@ -111,6 +111,18 @@ in
       enable = true;
       trustInterface = true;
       routingFeatures = "server";
+    };
+
+    # Same TCP tuning the laptops run (profiles/laptop), for the sending
+    # side of media streaming. tcpCongestionControl stays cubic, NOT the
+    # module default bbr: the stock nixpkgs kernel does not build BBR
+    # (TCP_CONG_BBR unset in common-config.nix, upstream Kconfig default n;
+    # only zen/xanmod project configs ship it) — bbr here would fail
+    # boot.sysctl. Flip to "bbr" only together with a kernel that has it
+    # (features.kernel variant = "zen", or a structuredExtraConfig override).
+    network-optimization = {
+      enable = true;
+      tcpCongestionControl = "cubic";
     };
 
     # OpenAI-compatible gateway for Obsidian Copilot on the tailnet devices

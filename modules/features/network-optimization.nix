@@ -2,6 +2,18 @@
 
 let
   cfg = config.features.network-optimization;
+
+  # Only bbr and vegas have a kernel module to load; reno and cubic are
+  # built in, and modprobing their nonexistent tcp_* modules fails at boot.
+  # bbr/vegas also only exist when the kernel builds them at all: nixpkgs'
+  # stock kernel leaves TCP_CONG_BBR/VEGAS at their upstream Kconfig default
+  # (n); zen's and xanmod's project configs ship them as modules.
+  congestionModule = {
+    bbr = true;
+    vegas = true;
+    cubic = false;
+    reno = false;
+  };
 in
 {
   options.features.network-optimization = {
@@ -19,7 +31,9 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    boot.kernelModules = [ "tcp_${cfg.tcpCongestionControl}" ];
+    boot.kernelModules = lib.optionals congestionModule.${cfg.tcpCongestionControl} [
+      "tcp_${cfg.tcpCongestionControl}"
+    ];
 
     boot.kernel.sysctl = {
       "net.core.default_qdisc" = "fq";

@@ -101,6 +101,12 @@ let
     // archive/hyprland-lucid): the magic scratchpad and the
     // music/comms/todo jump targets (SUPER+SHIFT+M/D/R).
     // Named workspaces always exist, even empty.
+    // POSITIONAL NOTE (live-verified 2026-12-10): named workspaces start
+    // in declaration order on the startup monitor, so on eDP-1 indexes
+    // 1-4 ARE these four — Mod+1..4 land on them and Mod+5 hits the
+    // first dynamic workspace (see the number binds below). Kept as-is
+    // by user decision; Mod+S / Mod+Shift+M/D/R remain the name-explicit
+    // way there.
     workspace "magic"
     workspace "music"
     workspace "comms"
@@ -110,10 +116,14 @@ let
         keyboard {
             xkb {
                 // Fleet keymap (modules/core/locale.nix, Hyprland parity):
-                // German primary, US fallback, ALT+SHIFT switches.
+                // German primary, US fallback. Layout switching is niri's
+                // native switch-layout action (Alt+Space bind below) — no
+                // grp:alt_shift_toggle here: that xkb toggle fires on ANY
+                // Alt+Shift chord, so Alt+Shift+Tab (reverse window
+                // switcher) flipped the layout as a side effect (review
+                // 2026-12-10).
                 layout "de,us"
                 variant "nodeadkeys,"
-                options "grp:alt_shift_toggle"
             }
         }
         touchpad {
@@ -150,7 +160,8 @@ let
         center-focused-column "never"
         default-column-width { proportion 0.5; }
 
-        // Active-only ring: Rosé Pine iris (the shell palette,
+        // Active-only ring: Rosé Pine iris accent (hand-picked color; the
+        // SHELL palette itself follows the wallpaper M3 since 2026-11-15,
         // home/noctalia.nix) on the focused window, invisible everywhere
         // else — rounding + shadows carry the unfocused look. Width 1 and
         // 60% alpha: full-strength iris at width 2 read too loud against
@@ -462,6 +473,10 @@ let
         // picks on release); niri's own switcher is not bound.
         Alt+Tab repeat=false hotkey-overlay-title="Window switcher" { spawn "noctalia" "msg" "window-switcher" "hold"; }
         Alt+Shift+Tab repeat=false hotkey-overlay-title="Window switcher (reverse)" { spawn "noctalia" "msg" "window-switcher" "hold" "reverse"; }
+        // Keyboard layout cycle de <-> us (replaced the xkb
+        // grp:alt_shift_toggle, 2026-12-10 — see the xkb block above;
+        // Alt+Space is otherwise unbound in this config).
+        Alt+Space repeat=false hotkey-overlay-title="Switch keyboard layout" { switch-layout "next"; }
 
         // Focus (Hyprland parity; SUPER+J/K step through the focused
         // column — the niri analog of Hyprland's SUPER+J split toggle).
@@ -501,6 +516,11 @@ let
 
         // Workspaces 1-9: SUPER+N focus, SUPER+SHIFT+N move (lucid
         // keybinds.json parity — NOT the niri-default SUPER+CTRL+N).
+        // Indexes are POSITIONS on the focused monitor, and the named
+        // workspaces above occupy 1-4 on the startup monitor: Mod+1..4
+        // jump to magic/music/comms/todo (duplicating Mod+S /
+        // Mod+Shift+M/D/R), Mod+5..9 hit the dynamic workspaces.
+        // Deliberate mapping, user decision 2026-12-10.
         Mod+1 { focus-workspace 1; }
         Mod+2 { focus-workspace 2; }
         Mod+3 { focus-workspace 3; }
@@ -602,7 +622,11 @@ let
   # until a NEW zcode window actually reaches the to-edges state, then
   # trades it for a maximized column (full width, gaps kept). The width
   # probe is the race guard: a maximized column keeps the layout gaps, so
-  # tile >= width-6 can only be to-edges.
+  # tile >= width-6 can only be to-edges. Width is the WINDOW'S OWN
+  # OUTPUT's logical width (joined window -> workspace -> output):
+  # comparing against the widest output never matched for a zcode on the
+  # narrower panel while the wider DP-2 was connected (review 2026-12-10:
+  # panel 1536 vs DP-2 2560 logical).
   zcodeUnmax = pkgs.writeShellScriptBin "zcode-unmax" ''
     set -u
     before=$(niri msg -j windows | jq '[.[].id]')
@@ -619,17 +643,19 @@ let
     [ -f "$log" ] && [ "$(stat -c%s "$log")" -gt 1048576 ] && : > "$log"
     setsid --fork zcode "$@" >>"$log" 2>&1 &
 
-    w=$(niri msg -j outputs | jq -r '[.[] | select(.logical).logical.width] | max')
+    outs=$(niri msg -j outputs)
     id=
     for _ in $(seq 1 150); do
       sleep 0.1
+      ws=$(niri msg -j workspaces)
       id=$(niri msg -j windows \
-        | jq -r --argjson w "$w" --argjson before "$before" '
-            .[]
-            | select(.app_id == "zcode")
-            | select(.layout.tile_size[0] >= ($w - 6))
-            | .id as $i | select(($before | index($i)) == null)
-            | .id' \
+        | jq -r --argjson ws "$ws" --argjson outs "$outs" --argjson before "$before" '
+            .[] | select(.app_id == "zcode") | . as $win
+            | ($ws[] | select(.id == $win.workspace_id)).output as $out
+            | ($outs[] | select(.name == $out)).logical.width as $w
+            | select($win.layout.tile_size[0] >= ($w - 6))
+            | select(($before | index($win.id)) == null)
+            | $win.id' \
         | head -n1)
       [ -n "$id" ] && break
     done
@@ -637,11 +663,17 @@ let
     niri msg action maximize-window-to-edges --id "$id"
     sleep 0.3
     # Exiting to-edges normally lands in a maximized column already; if it
-    # came back unmaximized (seen once live), cycle it on.
-    tile=$(niri msg -j windows \
-      | jq -r --argjson w "$w" --argjson id "$id" \
-        '.[] | select(.id == $id) | .layout.tile_size[0]')
-    if jq -ne --argjson t "$tile" --argjson w "$w" '$t < ($w - 30)' >/dev/null 2>&1; then
+    # came back unmaximized (seen once live), cycle it on. Same
+    # self-output width join as the probe above.
+    dims=$(niri msg -j windows \
+      | jq -r --argjson ws "$ws" --argjson outs "$outs" --argjson id "$id" '
+          .[] | select(.id == $id) | . as $win
+          | ($ws[] | select(.id == $win.workspace_id)).output as $out
+          | ($outs[] | select(.name == $out)).logical.width as $w
+          | "\($win.layout.tile_size[0]) \($w)"')
+    tile=''${dims% *}
+    wself=''${dims#* }
+    if jq -ne --argjson t "$tile" --argjson w "$wself" '$t < ($w - 30)' >/dev/null 2>&1; then
       niri msg action maximize-column --id "$id"
     fi
   '';

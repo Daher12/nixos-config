@@ -49,7 +49,7 @@ in
   # before 2026-10-19 — the repo managed no authorized_keys at all).
   # Additive to any imperative ~/.ssh/authorized_keys (see the option's
   # description in modules/core/users.nix).
-  core.users.authorizedKeys = [ fleetKeys.dk-yoga ];
+  core.users.authorizedKeys = fleetKeys.users.dk;
 
   # --- Core Configuration ---
   # User description + SSH mgmt-LAN scoping (core.users.description,
@@ -86,13 +86,12 @@ in
     # Broadwell has none, and the x86_energy_perf_policy fallback tool was
     # never installed, so the policy lines did nothing. i915.fastboot and
     # mem_sleep_default=deep are kept deliberately.
+    # USB_EXCLUDE_BTUSB=0 removed 2026-12-10: 0 is TLP's own default
+    # (tlp.conf in the 1.9.1 store package).
     kernel.extraParams = [
       "i915.fastboot=1"
       "mem_sleep_default=deep"
     ];
-    power-tlp.settings = {
-      USB_EXCLUDE_BTUSB = 0;
-    };
   };
   # Host-specific quirk: Disable spurious wakeups from USB to save power.
   # multi-user at boot + resume.target after every suspend: some Dell ECs

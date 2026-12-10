@@ -10,22 +10,23 @@ in
 
   config = lib.mkIf cfg.enable {
     boot = {
+      # Stage-2 blacklist (lands in generated /etc/modprobe.d/nixos.conf).
+      # This host's initrd ships no nouveau (hardware-configuration.nix), so
+      # no initrd-side knob is needed. nova_core/nova_drm are the newer
+      # in-tree NVIDIA drivers (Turing+ PCI IDs only — inert on this
+      # pre-Turing dGPU, blacklisted for future-proofing).
       blacklistedKernelModules = [
         "nouveau"
         "nvidia"
         "nvidia_drm"
         "nvidia_modeset"
+        "nova_core"
+        "nova_drm"
       ];
 
-      kernelParams = [
-        "nouveau.modeset=0"
-        "rd.driver.blacklist=nouveau"
-      ];
-
-      extraModprobeConfig = ''
-        blacklist nouveau
-        options nouveau modeset=0
-      '';
+      # No-op while nouveau is blacklisted; protects against an accidental
+      # manual load.
+      kernelParams = [ "nouveau.modeset=0" ];
     };
 
     services.udev.extraRules = ''

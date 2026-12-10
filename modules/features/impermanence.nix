@@ -94,16 +94,28 @@ in
         local mp="$1" tf="$2" bk="$3"
         # Only stray plain files: skip the expected symlink and live mounts.
         if [[ -f "$mp" && ! -L "$mp" ]] && ! findmnt "$mp" >/dev/null 2>&1; then
+          # This script has no set -e, so every step must be chained with &&
+          # — a failed copy used to fall straight through to the rm,
+          # deleting the only copy of the file. Copy to a temp name first
+          # and mv: an interrupted cp must never leave a partial file AT the
+          # target, which would read as "already persisted" and never heal.
+          # -T on both (GNU coreutils): cp into a stale "$x.tmp" directory
+          # would otherwise "succeed" by copying INTO it, and mv would then
+          # publish that directory as the target.
           if [[ ! -e "$tf" ]]; then
             echo "persist-heal: migrating $mp -> $tf"
-            mkdir -p "$(dirname "$tf")"
-            cp -p "$mp" "$tf"
-            rm -f "$mp"
+            mkdir -p "$(dirname "$tf")" &&
+              cp -pT -- "$mp" "$tf.tmp" &&
+              mv -fT "$tf.tmp" "$tf" &&
+              rm -f -- "$mp" ||
+              echo "persist-heal: FAILED migrating $mp; stray left in place"
           else
             echo "persist-heal: $tf already persisted; backing up stray $mp"
-            mkdir -p "$(dirname "$bk")"
-            cp -p "$mp" "$bk"
-            rm -f "$mp"
+            mkdir -p "$(dirname "$bk")" &&
+              cp -pT -- "$mp" "$bk.tmp" &&
+              mv -fT "$bk.tmp" "$bk" &&
+              rm -f -- "$mp" ||
+              echo "persist-heal: FAILED backing up $mp; stray left in place"
           fi
         fi
       }

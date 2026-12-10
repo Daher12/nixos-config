@@ -75,16 +75,15 @@ let
   '';
 
   suspendByPowerScript = pkgs.writeShellScript "noctalia-suspend-by-power" ''
-    export PATH=${config.programs.noctalia.package}/bin:${pkgs.coreutils}/bin
+    export PATH=${config.programs.noctalia.package}/bin:${pkgs.is-on-ac}/bin
     # Battery/AC idle-suspend split: 25 min on battery, 90 min on AC.
     # config-set persists exactly this one key into the state layer —
     # accepted trade-off; hooks.started re-derives it at every shell
-    # start, so a stale value can never outlive a restart.
-    ac=0
-    for supply in /sys/class/power_supply/A*; do
-      [ -r "$supply/online" ] && [ "$(cat "$supply/online")" = "1" ] && ac=1
-    done
-    if [ "$ac" = "1" ]; then
+    # start, so a stale value can never outlive a restart. The AC probe
+    # is the shared is-on-ac package (was an inline /sys loop — the same
+    # copy-paste pkgs/is-on-ac.nix already deduplicated in
+    # battery-refresh + ryzen-tdp; review 2026-12-10).
+    if is-on-ac; then
       noctalia msg config-set idle.behavior.suspend.timeout 5400
     else
       noctalia msg config-set idle.behavior.suspend.timeout 1500

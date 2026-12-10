@@ -90,12 +90,15 @@ in
         hashedPasswordFile = lib.mkIf sopsEnabled config.sops.secrets."${mainUser}_password_hash".path;
         shell = pkgs.${cfg.defaultShell};
         openssh.authorizedKeys.keys = cfg.authorizedKeys;
+        # audio/input deliberately NOT listed (2026-12-10 review): PipeWire
+        # needs no audio group, and `input` lets any process running as this
+        # user read all keystrokes even on Wayland. Real consumers add it
+        # per-consumer — e.g. libvirt evdev passthrough in
+        # modules/features/virtualization.nix.
         extraGroups = [
           "networkmanager"
           "wheel"
           "video"
-          "audio"
-          "input"
           "render"
         ];
       };

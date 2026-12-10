@@ -4,8 +4,6 @@
 #   * latitude's disable-wakeup-sources oneshot (hosts/latitude/default.nix)
 #     — must exit cleanly when EHC1/XHC don't exist (the qemu ACPI wakeup
 #     table has different device tokens)
-#   * bt-agent (modules/features/bluetooth.nix) — the JustWorks pairing
-#     agent must run adapter-less and stay up behind bluetooth.service
 #   * ryzen-tdp (modules/hardware/ryzen-tdp.nix) — unit/timer/udev wiring
 #     plus the ConditionPathExistsGlob guard that skips it on machines
 #     without a power_supply class member
@@ -113,15 +111,9 @@
       assert status == "0", f"disable-wakeup-sources exit code: {status!r}"
       print("latitude disable-wakeup-sources: OK")
 
-      # --- bt-agent: wiring (activeness needs org.bluez, which a BT-less VM
-      # cannot provide — bluetoothd never registers the dbus name, the agent
-      # exits "bluez service is not found" and Restart=on-failure loops) ----
-      machine.succeed("systemctl is-enabled bt-agent.service")
-      partof = machine.succeed("systemctl show bt-agent -p PartOf --value").strip()
-      assert "bluetooth.service" in partof, f"bt-agent lost its PartOf wiring: {partof!r}"
-      execstart = machine.succeed("systemctl cat bt-agent.service")
-      assert "bt-agent -c NoInputNoOutput" in execstart, "JustWorks capability flag lost"
-      print("bt-agent wiring: OK")
+      # bt-agent assertions removed 2026-12-10: the JustWorks agent went with
+      # the review round (noctalia >= 5.6.0 / GNOME register session agents;
+      # see modules/features/bluetooth.nix).
 
       # --- oomd active, earlyoom absent ------------------------------------
       machine.succeed("systemctl is-active systemd-oomd.service")
@@ -159,6 +151,8 @@
           " && echo Battery > /sys/class/power_supply/BAT0/type && ! is-on-ac",
           # USB type online -> AC (dock/charger semantics)
           "echo 1 > /sys/class/power_supply/AC/online && echo USB > /sys/class/power_supply/AC/type && is-on-ac",
+          # USB_PD type online -> AC (USB-C chargers report USB_PD/USB_C, not "USB")
+          "echo 1 > /sys/class/power_supply/AC/online && echo USB_PD > /sys/class/power_supply/AC/type && is-on-ac",
           "umount /sys/class/power_supply",
       )
       print("is-on-ac probe matrix: OK")

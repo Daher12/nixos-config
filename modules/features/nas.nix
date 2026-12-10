@@ -81,14 +81,19 @@ in
         "x-systemd.automount"
         "noauto"
         "x-systemd.idle-timeout=600"
+        # x-systemd.after= dropped 2026-12-10: x-systemd.requires= already
+        # implies After= ordering (systemd.mount(5)).
         "x-systemd.requires=tailscale-online.service"
-        "x-systemd.after=tailscale-online.service"
         # Fail fast when the server is unreachable: on 2026-11-19 a
         # nixos-rebuild switch on nix-media left nfs-server stopped and the
         # default 90s mount timeout plus 60s/retrans timeo turned every
         # access (Nautilus bookmark, ls) into a multi-minute hang.
-        # timeo=150 (15s) x retrans=2 errors out after ~30s;
-        # mount-timeout caps the mount(8) itself at the same horizon.
+        # timeo=150 (15s) + retrans=2 soft-fails a request after ~90s worst
+        # case — TCP retransmit backs off linearly (nfs(5)), 15+30+45, not
+        # the flat ~30s assumed here before 2026-12-10; mount-timeout still
+        # caps the mount(8) itself at 30s. soft can silently corrupt data
+        # on write: treat this mount as read-heavy, keep writes resumable
+        # (rsync) rather than direct edits of originals.
         "x-systemd.mount-timeout=30s"
         "nfsvers=4.2"
         "soft"

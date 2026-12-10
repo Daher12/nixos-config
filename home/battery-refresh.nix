@@ -17,8 +17,10 @@ let
   panel = builtins.head withRate;
   modeParts = builtins.match "(.+)@([0-9.]+)" panel.mode;
   # Resolution part of the panel mode ("3072x1920@120" -> "3072x1920").
+  # The GNOME backend greps it out of `gnome-monitor-config list` output
+  # to find the panel's exact mode IDs; the niri backend uses it for the
+  # resolution-only AC mode.
   wxh = lib.head modeParts;
-  batMode = "${wxh}@${toString cfg.refreshRate}";
 
   posParts = builtins.match "(-?[0-9]+)x(-?[0-9]+)" panel.position;
   posX = if posParts != null then lib.head posParts else "0";
@@ -51,7 +53,9 @@ let
   # teardown); applyFn must return non-zero on failure. A failed probe or
   # apply simply retries on the next poll, when the actual rate still
   # differs. acMode/batMode are the mode strings handed to applyFn — each
-  # backend spells them in its own compositor's grammar.
+  # backend spells them in its own compositor's grammar (niri: full
+  # WxH@N.000 mode strings; GNOME: the target integer Hz, which apply
+  # resolves to the panel's exact EDID mode ID).
   daemonText = probeFn: applyFn: extGuard: acMode: batMode: ''
     lid_open() {
       local f
@@ -181,10 +185,29 @@ let
           [ -n "$hz" ] || return 1
           printf '%s\n' "$hz" | jq -r 'round'
         ''
-        ''gnome-monitor-config set -L -p -M ${panel.output} -m "$1" -s ${panel.scale} -t normal -x ${posX} -y ${posY}''
+        ''
+          # gnome-monitor-config (mutter DisplayConfig) matches --mode
+          # strings EXACTLY against the EDID list — rates carry their
+          # three-decimal shape (e.g. 3072x1920@119.998), so "@120"/"@60"
+          # spelled straight from desktop.monitors never match (review
+          # 2026-12-10). Look up the real ID instead: take every
+          # WxH@rate token for the panel resolution, keep the first whose
+          # rate rounds to the wanted integer Hz. No token -> the pipe
+          # fails under pipefail -> non-zero -> the shared loop retries
+          # next poll. (GNOME 48+ replaces this tool with gdctl; same
+          # mode-ID grammar.)
+          local id
+          id=$(gnome-monitor-config list \
+            | grep -o "${wxh}@[0-9.][0-9.]*" \
+            | jq -Rr --arg hz "$1" \
+                'select((split("@")[1] | tonumber | round) == ($hz | tonumber | round))' \
+            | head -n1)
+          [ -n "$id" ] || return 1
+          gnome-monitor-config set -L -p -M ${panel.output} -m "$id" -s ${panel.scale} -t normal -x ${posX} -y ${posY}
+        ''
         true
-        panel.mode
-        batMode
+        "${panelHz}"
+        "${toString cfg.refreshRate}"
       }
     '';
   };
@@ -247,6 +270,12 @@ in
       {
         assertion = withRate != [ ];
         message = "desktop.battery-refresh: desktop.monitors needs an entry with an explicit WxH@Hz mode (that entry is the panel definition for every session)";
+      }
+      {
+        # The GNOME apply spells -s literally; "auto" (the monitors option
+        # default) would be an invalid gnome-monitor-config scale.
+        assertion = panel.scale != "auto";
+        message = "desktop.battery-refresh: the panel entry (desktop.monitors head) needs an explicit scale — the GNOME backend passes it to gnome-monitor-config -s verbatim";
       }
     ];
 

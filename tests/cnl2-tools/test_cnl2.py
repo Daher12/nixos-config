@@ -242,6 +242,9 @@ def _service_env(port, extra):
         {
             "CNL2_PORT": str(port),
             "CNL2_IDLE_TIMEOUT": "5",
+            # The full-trace level: keeps every existing log assertion
+            # valid. The default INFO surface has its own test below.
+            "CNL2_LOG_LEVEL": "debug",
             "CNL2_CLIPBOARD": "none",
             "CNL2_NOTIFY": "0",
             "CNL2_OPENSSL": cnl2.OPENSSL or "openssl",
@@ -337,10 +340,17 @@ class TestService(unittest.TestCase):
         self.assertEqual(meta["urls"], [WIKI_URL])
         self.assertEqual(meta["password"], "testpw")
 
-        # Plain CNL (urls field).
+        # Plain CNL (urls field). record-before-response makes /last
+        # current at the 200, but two concurrent captures can still
+        # interleave their saves under load — poll instead of racing.
         status, _, _ = self._post("/flash/add", {"urls": URLS})
         self.assertEqual(status, 200)
-        self.assertIn("http://example.com/two", _request(self.port, "/last")[2].decode())
+        deadline = time.monotonic() + 5
+        last = _request(self.port, "/last")[2].decode()
+        while "http://example.com/two" not in last and time.monotonic() < deadline:
+            time.sleep(0.05)
+            last = _request(self.port, "/last")[2].decode()
+        self.assertIn("http://example.com/two", last)
 
         # CNL1 DLC container → 501.
         status, _, _ = self._post("/flash/addcrypted", {"crypted": "AAAA"})
@@ -461,6 +471,77 @@ class TestOoBRestart(unittest.TestCase):
             self.assertIn("cannot bind", out)
         finally:
             holder.close()
+
+
+class TestLogLevelInfo(unittest.TestCase):
+    """Default verbosity: exactly one log line per capture, nothing else."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.port = _free_port()
+        cls.proc = subprocess.Popen(
+            [sys.executable, cnl2.__file__],
+            env=_service_env(cls.port, {"CNL2_LOG_LEVEL": "info"}),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        for _ in range(60):
+            if cls.proc.poll() is not None:
+                break
+            try:
+                with socket.create_connection(("127.0.0.1", cls.port), 0.2):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            cls.proc.kill()
+            raise AssertionError("service did not start listening")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.wait(timeout=25)
+
+    def test_one_line_per_capture(self):
+        data = urllib.parse.urlencode(
+            {"urls": URLS, "source": "http://s.example/"}
+        ).encode()
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/flash/add",
+            data=data,
+            method="POST",
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Origin": "https://page.example",
+            },
+        )
+        resp = urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.read().decode(), "success\r\n")
+
+        # Idle exit, then audit the whole log.
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and self.proc.poll() is None:
+            time.sleep(0.2)
+        exited_in_time = self.proc.poll() is not None
+        if not exited_in_time:
+            self.proc.kill()
+        log = self.proc.stdout.read().decode()
+        self.assertTrue(
+            exited_in_time, f"service did not idle-exit within 30s; log:\n{log}"
+        )
+        self.assertEqual(self.proc.returncode, 0, f"non-zero exit; log:\n{log}")
+        # The one capture line (clipboard=none is deliberate config → INFO,
+        # "(clipboard disabled)"; source is repr-quoted against forgery).
+        self.assertIn(
+            "captured 2 link(s) from 'http://s.example/' (clipboard disabled)",
+            log,
+        )
+        # And nothing else at INFO: no request lines, no per-URL lines,
+        # no banners, no idle-exit line.
+        self.assertNotIn("POST /flash/add", log)
+        self.assertNotIn("http://example.com/one", log)
+        self.assertNotIn("listening on", log)
+        self.assertNotIn("idle for 5s", log)
 
 
 class TestSocketActivation(unittest.TestCase):

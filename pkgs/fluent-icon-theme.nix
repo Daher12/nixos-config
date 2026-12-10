@@ -63,7 +63,8 @@ lib.checkListOfEnum "${pname}: available color variants"
         ${lib.optionalString blackPanelIcons "--black"}
 
       # Remove broken symlinks from upstream (icons linked to non-existent search.svg, etc.)
-      find $out/share/icons -type l ! -exec test -e {} \; -delete
+      # -xtype l = broken links, matched in-process (no fork per symlink)
+      find $out/share/icons -xtype l -delete
 
       runHook postInstall
     '';

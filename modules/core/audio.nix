@@ -12,11 +12,12 @@
     alsa.support32Bit = lib.mkDefault true;
     pulse.enable = lib.mkDefault true;
     jack.enable = lib.mkDefault true;
-    extraConfig.pipewire."10-clock-rate" = {
+    # Only the ceiling is pinned: rate 48000 / quantum 1024 are PipeWire
+    # defaults, and min-quantum was dropped (2026-12-10 review) so
+    # jack-enable'd clients can go low-latency; the cap stops a client from
+    # ballooning the graph to the 8192 default (~171 ms at 48 kHz).
+    extraConfig.pipewire."10-clock-max-quantum" = {
       "context.properties" = {
-        "default.clock.rate" = 48000;
-        "default.clock.quantum" = 1024;
-        "default.clock.min-quantum" = 512;
         "default.clock.max-quantum" = 2048;
       };
     };

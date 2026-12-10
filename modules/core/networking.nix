@@ -32,14 +32,15 @@ in
 
     services.resolved = lib.mkIf (cfg.dns == "systemd-resolved") {
       enable = true;
-      settings.Resolve = {
-        DNSStubListener = "yes";
-        Cache = "yes";
-        CacheFromLocalhost = "yes";
-        DNSOverTLS = "no";
-      };
+      # Only the non-default here: DNSStubListener/Cache/DNSOverTLS equal
+      # the systemd + NixOS defaults (yes/yes/no) — restating them just
+      # rots. CacheFromLocalhost IS a deviation (default: no).
+      settings.Resolve.CacheFromLocalhost = "yes";
     };
 
+    # Laptop-only concern in practice: nix-media disables NetworkManager
+    # (systemd-networkd + its own wait-online serve network-online.target
+    # there, e.g. for ntfy), so this mkForce is inert on the server.
     systemd.services.NetworkManager-wait-online.wantedBy = lib.mkForce [ ];
   };
 }

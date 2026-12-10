@@ -7,13 +7,13 @@
 
 let
   cfg = config.features.kernel;
+  # hardened/lqx/xanmod dropped 2026-12-10: hardened and lqx throw in
+  # nixpkgs 26.05 ("removed due to lack of maintenance") and xanmod is
+  # unused — keeping them in the enum only invited a broken switch.
   kernelPackages = {
     default = pkgs.linuxPackages;
     latest = pkgs.linuxPackages_latest;
     zen = pkgs.linuxPackages_zen;
-    hardened = pkgs.linuxPackages_hardened;
-    lqx = pkgs.linuxPackages_lqx;
-    xanmod = pkgs.linuxPackages_xanmod_latest;
   };
 in
 {
@@ -25,9 +25,6 @@ in
         "default"
         "latest"
         "zen"
-        "hardened"
-        "lqx"
-        "xanmod"
       ];
       default = "default";
       description = "Kernel variant";
@@ -47,7 +44,10 @@ in
   config = lib.mkIf cfg.enable {
     boot = {
       kernelPackages = lib.mkDefault kernelPackages.${cfg.variant};
-      kernelParams = lib.mkBefore cfg.extraParams;
+      # mkAfter: on the kernel command line the LAST occurrence of a module
+      # parameter wins, so explicit host params must land behind anything
+      # another module generates in order to win a duplicate.
+      kernelParams = lib.mkAfter cfg.extraParams;
 
       kernel.sysctl = lib.mkIf (cfg.variant == "zen") {
         # 0 = the long-running EFFECTIVE value: system76-scheduler forced

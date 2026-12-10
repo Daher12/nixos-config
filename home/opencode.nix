@@ -72,12 +72,14 @@ in
       # nixpkgs — wrap with the current one or it dies on
       # `libstdc++.so.6: version GLIBCXX not found` (REPO_OVERVIEW Known
       # Gotchas). NixOS-generic, applies to every host using this module.
-      package = inputs.opencode.packages.${pkgs.system}.default.overrideAttrs (previousAttrs: {
-        postFixup = (previousAttrs.postFixup or "") + ''
-          wrapProgram $out/bin/opencode \
-            --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ]}"
-        '';
-      });
+      package =
+        inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs
+          (previousAttrs: {
+            postFixup = (previousAttrs.postFixup or "") + ''
+              wrapProgram $out/bin/opencode \
+                --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ]}"
+            '';
+          });
       settings = {
         # OpenRouter is the post-coding-plan baseline: both mains (deepseek
         # flash + glm flash) live there under one key (auth.json). The
@@ -161,6 +163,12 @@ in
             # NOT auto-allowed: nix flake update, nix store gc/delete, sops,
             # nixos-rebuild beyond dry-build, and test-suite vm/full (those
             # keep the user confirmation gate from AGENTS.md QC).
+            #
+            # Accepted trust boundary (review 2026-12-10): nix fmt * and
+            # scripts/test-suite fast* execute flake-defined code, exactly
+            # like the nix build/eval/flake check entries above — that is a
+            # deliberate trusted-repos assumption, NOT an oversight; keep
+            # them allowlisted so the AGENTS.md QC gate stays frictionless.
             "git status *" = "allow";
             "git log *" = "allow";
             "git show *" = "allow";
@@ -186,6 +194,37 @@ in
             "virsh dumpxml *" = "allow";
             "scripts/test-suite fast*" = "allow";
             "scripts/test-suite suggest" = "allow";
+
+            # --- Overrides from the 2026-12-10 review. opencode uses the
+            # LAST matching rule, and HM serializes these keys into
+            # opencode.json alphabetically — every key below sorts after
+            # its broad allow rule above (prefix keys first), so these win
+            # when they match. ---
+            # Allowlisted searchers carry hidden powers: find can
+            # -delete/-exec (bypassing the rm -rf deny), fd has -x/-X
+            # (exec), rg has --pre (runs a command per file). The flags
+            # stay ask-gated so the frictionless plain-search paths above
+            # keep working.
+            "find * -delete*" = "ask";
+            "find * -exec *" = "ask";
+            "find * -execdir *" = "ask";
+            "fd * -x *" = "ask";
+            "fd * -X *" = "ask";
+            "fd * --exec *" = "ask";
+            "fd * --exec-batch *" = "ask";
+            "fd -x *" = "ask";
+            "fd -X *" = "ask";
+            "fd --exec *" = "ask";
+            "fd --exec-batch *" = "ask";
+            "rg *--pre*" = "ask";
+            # The `read` deny above only gates opencode's Read tool — bash
+            # readers bypass it. Gate the common file-arg readers; rg/grep/
+            # jq stay open on purpose (a command-string pattern there would
+            # also deny legitimate searches FOR ".env" references in code).
+            "cat *.env*" = "deny";
+            "cat *.env.example*" = "allow";
+            "head *.env*" = "deny";
+            "tail *.env*" = "deny";
           };
         };
         mcp = {

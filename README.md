@@ -89,9 +89,11 @@ Daily driver: encrypted, impermanence-wiped, secure-booted work machine.
   of the address bar → Site settings → Apps on device → Allow → reload
   (direct route: `brave://settings/content/siteDetails?site=https://<hoster>`;
   the grant persists with the Brave profile, `hosts/yoga/home.nix`).
-  Firefox ≥153 calls it "Device apps and services". Every request is
-  INFO-logged with its page origin — `journalctl --user -u cnl2 -o cat`
-  shows which origin needs the grant and whether a capture succeeded.
+  Firefox ≥153 calls it "Device apps and services". Journal is quiet by
+  default — one line per capture (`captured N link(s) from <source> via
+  wl-copy`) plus warnings with reasons; `custom.cnl2.logLevel = "debug"`
+  brings back the full trace (every request line with its page origin,
+  preflights, per-URL and password lines) when a hoster misbehaves.
   Note: pages with CNL buttons probe `/jdcheck.js` on load, so merely
   visiting such a page cold-starts the listener (and its 5-min idle
   timer) — it may run more often than you click; the same probe is how

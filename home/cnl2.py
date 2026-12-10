@@ -39,6 +39,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 LOG = logging.getLogger("cnl2")
+LOG_LEVEL = getattr(
+    logging, os.environ.get("CNL2_LOG_LEVEL", "info").upper(), logging.INFO
+)
 PORT = int(os.environ.get("CNL2_PORT", "9666"))
 CLIPBOARD = os.environ.get("CNL2_CLIPBOARD", "auto")
 NOTIFY = os.environ.get("CNL2_NOTIFY", "1") != "0"
@@ -163,7 +166,10 @@ def decrypt(jk, crypted):
                 # (A prepended-IV payload decrypted with IV=key yields junk
                 # + the real URLs; the correct candidate starts clean.)
                 return text
-            if "://" in text and partial is None:
+            if partial is None and URL_RE.search(text):
+                # Contains a URL somewhere (same regex as above — magnet:
+                # payloads have no ://): salvage with the junk prefix; the
+                # URL extraction trims it.
                 partial = text
 
     if partial is not None:
@@ -318,11 +324,12 @@ def copy_clipboard(text):
     return None
 
 
-def notify(result):
+def notify(result, copied=True):
     if not NOTIFY or not NOTIFY_SEND:
         return
     count = len(result["urls"])
-    body = f"{count} link{'s' if count != 1 else ''} copied to clipboard"
+    verb = "copied to clipboard" if copied else "captured (not copied, see /last)"
+    body = f"{count} link{'s' if count != 1 else ''} {verb}"
     if result["password"]:
         body += " (password captured)"
     try:
@@ -337,13 +344,15 @@ def notify(result):
         LOG.debug("notify-send failed: %s", exc)
 
 
-def capture(result):
-    text = format_text(result)
-    LOG.info("source=%s links=%d", result["source"] or "-", len(result["urls"]))
+def record(result):
+    """Durable half of a capture: journal lines + /last state (fast)."""
+    # Per-URL and password lines are DEBUG: the journal keeps ONE line per
+    # capture (in deliver), not a URL history (CNL2_LOG_LEVEL=debug
+    # restores everything).
     for url in result["urls"]:
-        LOG.info("%s", url)
+        LOG.debug("%s", url)
     if result["password"]:
-        LOG.info(
+        LOG.debug(
             "password: %s",
             result["password"] if LOG_PASSWORD else "<hidden>",
         )
@@ -353,13 +362,37 @@ def capture(result):
     except OSError as exc:
         LOG.warning("could not save last result: %s", exc)
 
-    backend = copy_clipboard(text)
-    if backend:
-        LOG.info("copied %d link(s) via %s", len(result["urls"]), backend)
-    else:
-        LOG.warning("no clipboard backend available")
 
-    notify(result)
+def deliver(result):
+    """Best-effort half: clipboard + desktop notification (slow, failable)."""
+    text = format_text(result)
+    backend = copy_clipboard(text)
+    # %.80r reprs it — an empty source logs as '' instead of quoting a
+    # made-up placeholder.
+    source = result["source"]
+    # %.80r: source is page-controlled — repr + cap keeps hostile
+    # newlines from forging journal lines.
+    if backend:
+        LOG.info(
+            "captured %d link(s) from %.80r via %s",
+            len(result["urls"]),
+            source,
+            backend,
+        )
+    elif CLIPBOARD == "none":
+        # Deliberate config, not a failure — don't warn on every capture.
+        LOG.info(
+            "captured %d link(s) from %.80r (clipboard disabled)",
+            len(result["urls"]),
+            source,
+        )
+    else:
+        LOG.warning(
+            "captured %d link(s) from %.80r, no clipboard backend worked",
+            len(result["urls"]),
+            source,
+        )
+    notify(result, copied=bool(backend))
 
 
 def parse_multipart(body, content_type):
@@ -394,15 +427,18 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 15
 
     def log_message(self, fmt, *args):
-        # One INFO line per request incl. status: "did anything reach us,
-        # and from which page?" must be answerable from the journal (the
-        # 2026-12-08 Brave permission hunt). Referer/Origin name the page —
+        # Request lines are DEBUG (switchable to INFO via
+        # custom.cnl2.logLevel): during the 2026-12-08 Brave permission
+        # hunt they were the decisive evidence, but they also put the full
+        # jk/crypted query of GET submissions into the journal and fire on
+        # every page visit (jdcheck probe). Failures keep their own
+        # WARN line regardless of level. Referer/Origin name the page —
         # that origin is what needs the Brave "Apps on device" permission.
         # self.headers may not exist for malformed request lines (send_error
         # before parsing) — log without the origin then.
         headers = getattr(self, "headers", None) or {}
         where = headers.get("Referer") or headers.get("Origin") or "-"
-        LOG.info("%s %s (%s)", self.address_string(), fmt % args, where)
+        LOG.debug("%s %s (%s)", self.address_string(), fmt % args, where)
 
     def _send(
         self,
@@ -563,20 +599,34 @@ class Handler(BaseHTTPRequestHandler):
                 # nothing happened" undiagnosable — always surface why,
                 # with the jk verbatim (a public value the page sent).
                 LOG.warning(
-                    "400 %s: %s (source=%s, jk=%.80r)",
+                    "400 %s: %s (source=%.80r, jk=%.80r)",
                     path,
                     exc,
-                    fields.get("source") or "-",
+                    fields.get("source") or "",
                     fields.get("jk") or "",
                 )
                 self._send(400, f"failed: {exc}\r\n", cors=True)
                 return
-            # Response first, capture after: the hoster page should not
-            # wait on the clipboard/notify subprocesses. Body is the
-            # JD-exact "success\r\n" — some hoster scripts check for that
-            # literal (exact matches included).
-            self._send(200, "success\r\n", cors=True)
-            capture(result)
+            # The durable part (journal + /last — fast local writes)
+            # completes BEFORE the response, so /last is current the
+            # moment the client sees 200; clipboard/notify (slow,
+            # failable) follow the response. Every step is guarded: a
+            # vanished client must not drop the capture, and a
+            # post-response error must not try to 500 after the 200 went
+            # out. Body is the JD-exact "success\r\n" — some hoster
+            # scripts check for that literal.
+            try:
+                record(result)
+            except Exception:
+                LOG.exception("record failed")
+            try:
+                self._send(200, "success\r\n", cors=True)
+            except OSError:
+                LOG.debug("client left before the response; capturing anyway")
+            try:
+                deliver(result)
+            except Exception:
+                LOG.exception("capture delivery failed")
             return
 
         if path == "/flash/addcrypted":
@@ -599,6 +649,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             self._handle()
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            # Client hang-ups are routine (browser closes the tab/preconnect)
+            # — no traceback noise for them. The connection is done either
+            # way: leftover body bytes (timeout mid-POST) must not be
+            # parsed as a next request line.
+            self.close_connection = True
+            LOG.debug("client went away mid-request")
         except Exception as exc:
             LOG.exception("request failed")
             try:
@@ -628,7 +685,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         requested = self.headers.get("Access-Control-Request-Headers")
-        LOG.info(
+        LOG.debug(
             "preflight from %s: method=%s asks=%s",
             self.headers.get("Origin") or "-",
             self.headers.get("Access-Control-Request-Method") or "-",
@@ -654,6 +711,18 @@ class Server(ThreadingHTTPServer):
     # joins in-flight handlers, so an accepted capture can never be killed
     # mid-request by the idle exit (Brave review 2026-12-09).
     daemon_threads = False
+
+    def handle_error(self, request, client_address):
+        # socketserver's default dumps a traceback for everything —
+        # including the routine RST a browser sends when it drops a
+        # keep-alive. Those errors happen in the framework AROUND
+        # _handle (e.g. readline for the next request), so do_GET's
+        # catch never sees them.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, TimeoutError)):
+            LOG.debug("connection error from %s: %s", client_address, exc)
+            return
+        LOG.exception("unhandled error serving %s", client_address)
 
 
 def index_html():
@@ -681,8 +750,8 @@ def index_html():
 <textarea readonly>{html.escape(links)}</textarea>
 <h2>Password</h2>
 <input readonly value="{html.escape(password)}">
-<p class="muted">Links are also copied to the clipboard and logged in
-<code>journalctl --user -u cnl2 -o cat</code>.</p>
+<p class="muted">Links are copied to the clipboard; the latest capture
+lives on this page and <code>/last</code>.</p>
 </html>
 """
 
@@ -814,7 +883,7 @@ def _start_idle_watchdog(servers):
             time.sleep(min(30, max(1, IDLE_TIMEOUT // 4)))
             if time.monotonic() - LAST_REQUEST < IDLE_TIMEOUT:
                 continue
-            LOG.info(
+            LOG.debug(
                 "idle for %ds, exiting (cnl2.socket re-spawns on demand)",
                 IDLE_TIMEOUT,
             )
@@ -829,7 +898,7 @@ def _start_idle_watchdog(servers):
 def serve():
     STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     logging.basicConfig(
-        level=logging.INFO,
+        level=LOG_LEVEL,
         format="%(message)s",
         stream=sys.stdout,
     )
@@ -837,7 +906,7 @@ def serve():
     inherited = _systemd_sockets()
     if inherited:
         servers = [_wrap_inherited(sock) for sock in inherited]
-        LOG.info(
+        LOG.debug(
             "CNL2 decryptor on %d inherited socket(s), port %d; "
             "idle exit after %ds",
             len(servers),
@@ -854,8 +923,9 @@ def serve():
                 # out-of-band restart of the inactive unit during an HM
                 # switch): the port holder is then our own cnl2.socket.
                 # Exit 0 = "idle", no failure noise; the socket re-triggers
-                # the service on the next click.
-                LOG.info("port %d already held (by cnl2.socket); exiting", PORT)
+                # the service on the next click. systemd already journals
+                # the start/stop, so this line is debug-only.
+                LOG.debug("port %d already held (by cnl2.socket); exiting", PORT)
                 return
             LOG.error("cannot bind 127.0.0.1:%d: %s", PORT, exc)
             LOG.error(
@@ -863,7 +933,7 @@ def serve():
                 "listening on this port?"
             )
             sys.exit(1)
-        LOG.info("CNL2 decryptor listening on http://127.0.0.1:%d", PORT)
+        LOG.debug("CNL2 decryptor listening on http://127.0.0.1:%d", PORT)
 
         class Server6(Server):
             address_family = socket.AF_INET6
@@ -874,7 +944,7 @@ def serve():
             pass
         else:
             servers.append(server6)
-            LOG.info("CNL2 decryptor also listening on http://[::1]:%d", PORT)
+            LOG.debug("CNL2 decryptor also listening on http://[::1]:%d", PORT)
 
     for extra in servers[1:]:
         threading.Thread(target=extra.serve_forever, daemon=True).start()

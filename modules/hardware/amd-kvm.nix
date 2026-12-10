@@ -14,15 +14,18 @@ in
     boot = {
       # Stage-2 load only: nothing virtualizes inside the initrd, and
       # initrd inclusion just bloats every initrd (kvm/kvm-amd lived in
-      # initrd.kernelModules until 2026-10-24).
-      # mkAfter to avoid clobbering other boot.kernelModules definitions
-      kernelModules = lib.mkAfter [
+      # initrd.kernelModules until 2026-10-24). List options merge across
+      # modules — no ordering needed.
+      kernelModules = [
         "kvm"
         "kvm-amd"
       ];
 
+      # npt=1 dropped 2026-12-10 (review round): upstream default already on.
+      # avic is off by default; verified effective on this SoC
+      # (dmesg: "kvm_amd: AVIC enabled").
       extraModprobeConfig = ''
-        options kvm_amd avic=1 npt=1
+        options kvm_amd avic=1
       '';
     };
   };

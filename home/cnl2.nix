@@ -49,6 +49,20 @@ in
       default = true;
       description = "Show a desktop notification after capturing links.";
     };
+
+    logLevel = lib.mkOption {
+      type = lib.types.enum [
+        "debug"
+        "info"
+        "warning"
+      ];
+      default = "info";
+      description = ''
+        Journal verbosity. info logs one line per capture (plus warnings);
+        debug adds every request line, preflight, per-URL and password
+        lines — use it when a hoster misbehaves.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -73,9 +87,10 @@ in
           "127.0.0.1:${toString cfg.port}"
           "[::1]:${toString cfg.port}"
         ];
-        # Best-effort: keep the v4 listener alive if the v6 bind hiccups
-        # (Brave review 2026-12-09; a hard IPv6-off host would still fail
-        # the whole unit — acceptable, yoga has IPv6).
+        # Lets the ::1 bind succeed when the address isn't assigned yet
+        # (session-start race). It does NOT make a failing v6 listener
+        # non-fatal: on a host without IPv6 the whole socket unit still
+        # fails (Brave review 2026-12-09; fine — yoga has IPv6).
         FreeBind = true;
       };
       Install.WantedBy = [ "graphical-session.target" ];
@@ -111,11 +126,19 @@ in
           "CNL2_PORT=${toString cfg.port}"
           "CNL2_CLIPBOARD=${cfg.clipboard}"
           "CNL2_NOTIFY=${if cfg.notify then "1" else "0"}"
+          "CNL2_LOG_LEVEL=${cfg.logLevel}"
           "CNL2_WL_COPY=${pkgs.wl-clipboard}/bin/wl-copy"
           "CNL2_XCLIP=${pkgs.xclip}/bin/xclip"
           "CNL2_NOTIFY_SEND=${pkgs.libnotify}/bin/notify-send"
           "CNL2_OPENSSL=${pkgs.openssl}/bin/openssl"
         ];
+
+        # Explicit so `journalctl --user -t cnl2-decrypt` (app lines only,
+        # no systemd noise) is stable regardless of how systemd derives
+        # the default identifier. An Environment=SYSLOG_IDENTIFIER would
+        # do nothing here — journald labels the unit's stdout streams via
+        # this directive, not process environment.
+        SyslogIdentifier = "cnl2-decrypt";
 
         NoNewPrivileges = true;
         # "full" keeps /run/user and /tmp writable; "strict" can break

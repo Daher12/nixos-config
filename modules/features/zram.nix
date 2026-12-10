@@ -55,7 +55,6 @@ in
     boot.kernel.sysctl = {
       "vm.swappiness" = lib.mkDefault 100;
       "vm.watermark_boost_factor" = lib.mkDefault 0;
-      "vm.vfs_cache_pressure" = lib.mkDefault 100;
       "vm.page-cluster" = lib.mkDefault 0;
       # Wake kswapd earlier (kernel default 10): background reclaim starts
       # sooner, so fewer allocations fall into direct reclaim (the stalling

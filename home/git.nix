@@ -30,6 +30,11 @@
 
   programs.delta = {
     enable = true;
+    # Without this delta only sits unused on PATH — git keeps its stock
+    # pager (live-verified 2026-12-10: core.pager was empty). The
+    # integration wires core.pager + interactive.diffFilter into
+    # programs.git above.
+    enableGitIntegration = true;
     options = {
       navigate = true;
       line-numbers = true;

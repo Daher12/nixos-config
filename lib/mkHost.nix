@@ -15,30 +15,35 @@
   hmModules ? [ ],
 }:
 let
+  # Native relative paths (lib/ sits one level below the flake root) — no
+  # self.outPath string arithmetic. flakeRoot stays a specialArg because
+  # modules/features/sops.nix builds its secrets path from it.
   flakeRoot = self.outPath;
-  profileModules = map (p: flakeRoot + "/profiles/${p}.nix") profiles;
+  profileModules = map (p: ../profiles/${p}.nix) profiles;
 
   baseModules = [
-    (flakeRoot + "/modules/core")
-    (flakeRoot + "/modules/features")
-    (flakeRoot + "/modules/roles")
+    ../modules/core
+    ../modules/features
+    ../modules/roles
   ]
-  ++ nixpkgs.lib.optional withHardware (flakeRoot + "/modules/hardware")
+  ++ nixpkgs.lib.optional withHardware ../modules/hardware
   # Physical-machine optimizations (fwupd, firmware) — every current host is
   # bare metal; a future VM host would pass withHardware = false.
   ++ nixpkgs.lib.optional withHardware {
     hardware.isPhysical = nixpkgs.lib.mkDefault true;
   };
 
+  # Fleet SSH public keys (lib/keys.nix) — single source for the
+  # authorizedKeys literals hosts declare.
+  fleetKeys = import ./keys.nix;
+
   commonArgs = {
     inherit
       inputs
       flakeRoot
+      fleetKeys
       mainUser
       ;
-    # Fleet SSH public keys (lib/keys.nix) — single source for the
-    # authorizedKeys literals hosts declare.
-    fleetKeys = import (flakeRoot + "/lib/keys.nix");
     homeDirectory = "/home/${mainUser}";
   };
 in

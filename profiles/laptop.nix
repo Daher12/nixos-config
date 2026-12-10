@@ -60,6 +60,11 @@
     nix.gc.automatic = lib.mkDefault true;
   };
 
+  # NMI watchdog off on laptops: battery cost, no benefit here. Moved out
+  # of core/boot.nix (2026-12-10 review) where it was wrongly coupled to
+  # boot.silent — which had it silently ON on non-silent nix-media.
+  boot.kernelParams = [ "nowatchdog" ];
+
   # VA-API info/testing tool (vainfo) — shared by both laptops' iGPUs; was
   # duplicated in hosts/yoga + hosts/latitude systemPackages until 2026-10-19.
   environment.systemPackages = [
@@ -85,8 +90,11 @@
   networking.nftables.enable = lib.mkDefault true;
 
   services = {
-    openssh.openFirewall = lib.mkDefault false;
-
+    # openssh.openFirewall NOT set here: core.openssh derives it from
+    # mgmtLanCidr (null → open on all interfaces, CIDR → closed + LAN-scoped
+    # nftables rule — modules/core/openssh.nix). A second mkDefault here
+    # would fight that derived default if a host ever opted out of the CIDR.
+    #
     # system76-scheduler removed 2026-11-25 (perf round): its foreground-boost
     # feature needs a desktop integration that reports the focused window
     # (GNOME extension / COSMIC) — no shell in this fleet provides it, so the
