@@ -1,5 +1,5 @@
-# Host-specific opencode bits. Shared settings (model/provider/permission/MCP,
-# libstdc++ wrap) live in home/opencode.nix; this file opts in and persists
+# Host-specific opencode bits. Shared settings (model/provider/permission/MCP)
+# live in home/opencode.nix; this file opts in and persists
 # opencode state across impermanence root wipes.
 _: # No arguments used in this module
 {

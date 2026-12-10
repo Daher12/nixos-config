@@ -149,7 +149,7 @@ in
           # no pending-launch visual state, only hover magnification);
           # the window is focused as soon as it maps
           # (tryFulfillPendingLaunchFocus). Re-verified against the
-          # v5.6.0 source (2026-12-03 sweep; unchanged since v5.4.1).
+          # v5.7.0 source (2026-12-10 sweep; unchanged since v5.4.1).
           launch_apps_as_systemd_services = false;
           # Flat cards/popup borders off, panels anchored to the main bar
           # (user-tuned in Settings 2026-11-06, harvested). Type-to-launch
@@ -539,9 +539,9 @@ in
         # with pill input; round 4 on 2026-11-15 grew the clock to ~110px
         # and added the weather line). Still no per-widget `scale` key
         # for lockscreen widgets (validator warns `scale: unknown
-        # setting`; v5.6.0 source) and the clock font stays hard-fixed
+        # setting`; v5.7.0 source) and the clock font stays hard-fixed
         # at 4x body — but a text widget DOES exist: the `label` type
-        # (already in v5.5.0, re-verified in v5.6.0 source:
+        # (already in v5.5.0, re-verified in v5.7.0 source:
         # title/description/color/opacity/font_family/shadow settings,
         # sizes hard-coded 1.5x body bold / 1x body, scaling with the
         # widget box), so a small date line is expressible as its own

@@ -6,7 +6,6 @@
   config,
   lib,
   pkgs,
-  inputs,
   ...
 }:
 
@@ -68,18 +67,12 @@ in
     programs.opencode = {
       enable = true;
       context = ../AGENTS-global.md;
-      # Upstream binary links against a libstdc++ older than the one in
-      # nixpkgs — wrap with the current one or it dies on
-      # `libstdc++.so.6: version GLIBCXX not found` (REPO_OVERVIEW Known
-      # Gotchas). NixOS-generic, applies to every host using this module.
-      package =
-        inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs
-          (previousAttrs: {
-            postFixup = (previousAttrs.postFixup or "") + ''
-              wrapProgram $out/bin/opencode \
-                --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ]}"
-            '';
-          });
+      # Stock nixpkgs opencode (2.3.0 on the 26.11 pin). Its wrapper carries
+      # the LD_LIBRARY_PATH (libstdc++ + wayland), ripgrep PATH suffix and
+      # OPENCODE_DISABLE_AUTOUPDATE, so no wrap is needed here — the former
+      # libstdc++ overrideAttrs wrap existed only for the upstream-flake
+      # pin it replaced (2026-12-10; see REPO_OVERVIEW Known Gotchas).
+      package = pkgs.opencode;
       settings = {
         # OpenRouter is the post-coding-plan baseline: both mains (deepseek
         # flash + glm flash) live there under one key (auth.json). The

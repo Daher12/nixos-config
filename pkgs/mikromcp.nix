@@ -5,7 +5,7 @@
 }:
 
 let
-  version = "1.18.0";
+  version = "1.20.0";
 in
 buildNpmPackage {
   pname = "mikromcp";
@@ -13,7 +13,7 @@ buildNpmPackage {
 
   src = fetchurl {
     url = "https://registry.npmjs.org/mikromcp/-/mikromcp-${version}.tgz";
-    hash = "sha256-KtUS0kp4jPK0lndMZcBXl53NAU28yKYZA9r5dusIoXo=";
+    hash = "sha256-n3swEJP45b2o8F0ftGmGL/LRabnLIv1tnwzCcOzJrEo=";
   };
 
   # The npm registry tarball ships no package-lock.json (npm pack drops
@@ -25,7 +25,7 @@ buildNpmPackage {
     cp ${./mikromcp-package-lock.json} package-lock.json
   '';
 
-  npmDepsHash = "sha256-WEY9+Lj7sE7w1xuMSoslpGkNguiS2n7dwBwiPp+1NLk=";
+  npmDepsHash = "sha256-Jk8buqk4WSOOI2vqVwUvEMqBu9xpoIAoCALa46yIsy8=";
 
   # dist/main.js is a prebuilt bundle and only production deps are runtime
   # imports — keep the dev toolchain (typescript/vitest/esbuild) out of the

@@ -9,7 +9,7 @@ Usage:
 --pin appends a manually-pinned flake input to the update list (repeatable).
 The safe inputs (nixpkgs, home-manager, sops-nix, ...) update every run; the
 deliberate pins only move when passed here:
-  --pin opencode  --pin lanzaboote  --pin spotx-nix
+  --pin lanzaboote  --pin spotx-nix
   --pin noctalia  --pin noctalia-greeter
 
 After a successful build the updated flake.lock is committed automatically

@@ -277,7 +277,7 @@ Full architecture, re-encryption and rotation procedures: **`SOPS_RUNBOOK.md`**.
   (same machine as yoga; dry-built weekly by `bump.yml` instead), so hand
   edits are verified before they reach the fleet. `bump.yml` weekly (Saturdays 02:00
   UTC) — update the safe flake inputs → same verification → format →
-  auto-commit. The locked inputs (lanzaboote, opencode, spotx-nix,
+  auto-commit. The locked inputs (lanzaboote, spotx-nix,
   noctalia, noctalia-greeter) only move deliberately — procedures in
   REPO_OVERVIEW § Manual Pins & Manual Packages; `update-safe --pin <input>`
   is the interactive path for them.

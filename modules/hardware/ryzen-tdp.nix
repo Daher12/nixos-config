@@ -127,23 +127,11 @@ in
       # out-of-tree ryzen_smu driver — moved here from hosts/yoga so the
       # module is self-contained (it is the driver's only consumer).
       boot.kernelModules = [ "ryzen_smu" ];
-      # nixpkgs pins ryzen-smu at 2025-10-22, which predates the mainline x86
-      # cpuid API split in kernel 7.2 (the declarations moved out of the old
-      # include chain into asm/cpuid/api.h), so the module fails to build on
-      # any 7.2-based kernel — zen tracks 7.2 now too. Pin upstream's own fix
-      # (d298366, "Fix cpuid include on 7.2+ kernels", 2026-08-15);
-      # TODO(nixpkgs): drop this override once nixpkgs moves past it.
-      boot.extraModulePackages = [
-        (config.boot.kernelPackages."ryzen-smu".overrideAttrs (_: {
-          version = "0.1.7-unstable-2026-08-15";
-          src = pkgs.fetchFromGitHub {
-            owner = "amkillam";
-            repo = "ryzen_smu";
-            rev = "d2983668300dd2a598e5a7dc40e71ce0678cc270";
-            hash = "sha256-OmEoycRO3hGkqueLa0i6AzmwMEbdkkPrwJkMyYxOTek=";
-          };
-        }))
-      ];
+      # nixpkgs stock ryzen-smu reached 0.1.7-unstable-2026-08-15 (d298366,
+      # the kernel-7.2 cpuid fix) by the 26.11 pin — the former overrideAttrs
+      # pin evaluated to the identical drvPath, so the stock package is now
+      # referenced directly (2026-12-10 sweep).
+      boot.extraModulePackages = [ config.boot.kernelPackages."ryzen-smu" ];
 
       systemd.services.ryzen-tdp-control = {
         description = "Apply Ryzen TDP limits (AC/Battery)";
