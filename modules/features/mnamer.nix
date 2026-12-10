@@ -35,15 +35,6 @@ let
     episode
     ;
 
-  resolvedPackage =
-    if cfg.package != null then
-      cfg.package
-    else
-      let
-        rootPkg = lib.attrByPath [ "mnamer" ] null pkgs;
-      in
-      if rootPkg != null then rootPkg else lib.attrByPath [ "python3Packages" "mnamer" ] null pkgs;
-
   json = pkgs.formats.json { };
 
   # One generator, two configs (one per lane). The main config excludes
@@ -107,16 +98,15 @@ let
   mnamerTools = pkgs.writeShellApplication {
     name = "mnamer-tools";
     runtimeInputs = [
-      resolvedPackage
+      cfg.package
       pkgs.coreutils
       pkgs.python3
     ];
     text = ''
-            set -euo pipefail
             export PYTHONPATH="${pythonLib}''${PYTHONPATH:+:$PYTHONPATH}"
 
             common=(
-              --mnamer ${lib.getExe resolvedPackage}
+              --mnamer ${lib.getExe cfg.package}
               --episode-format ${lib.escapeShellArg episode}
               --replace-after ${lib.escapeShellArg (builtins.toJSON replaceAfter)}
             )
@@ -163,13 +153,13 @@ let
       pkgs.python3
     ];
     text = ''
-      set -euo pipefail
       export PYTHONPATH="${pythonLib}''${PYTHONPATH:+:$PYTHONPATH}"
       export DOER_SHOWS_DIR=${lib.escapeShellArg shows}
       export DOER_KINDER_SHOWS_DIR=${lib.escapeShellArg kinderShows}
       export DOER_KINDER_LANE=${lib.escapeShellArg "${downloads}/kinder"}
       export DOER_EPISODE_FORMAT=${lib.escapeShellArg episode}
       export DOER_REPLACE_AFTER=${lib.escapeShellArg (builtins.toJSON replaceAfter)}
+      export DOER_IGNORE=${lib.escapeShellArg (builtins.toJSON (ignore ++ cfg.extraIgnore))}
       exec python3 "${pythonLib}/media_doer.py" "$@"
     '';
   };
@@ -178,11 +168,7 @@ in
   options.features.mnamer = {
     enable = lib.mkEnableOption "mnamer media organization tooling";
 
-    package = lib.mkOption {
-      type = lib.types.nullOr lib.types.package;
-      default = null;
-      description = "mnamer package to use. If null, try pkgs.mnamer then pkgs.python3Packages.mnamer.";
-    };
+    package = lib.mkPackageOption pkgs "mnamer" { };
 
     batch = lib.mkOption {
       type = lib.types.bool;
@@ -231,7 +217,7 @@ in
       description = "Skip files without metadata hits instead of renaming them from parsed filenames.";
     };
 
-    # Episode providers: TvMaze (mnamer's default) sends no language
+    # Episode provider: TvMaze (mnamer's default) sends no language
     # parameter and is not localized — its catalog is English-primary, so
     # German-named kids releases ("Feuerwehrmann.Sam…") find zero hits…
     # except via TvMaze's alias search, which catches some titles
@@ -240,21 +226,16 @@ in
     # (~2026-11, probed live; v4 rejects mnamer's bundled key) — TvDb
     # search is dead in mnamer 2.7.2, so both lanes ride TvMaze for
     # auto-match and the German series residue flows through the
-    # mnamer-tools picker or standalone doer.
+    # mnamer-tools picker or standalone doer. Keep the option single-valued
+    # until a live provider replaces TvDb.
     episodeApi = lib.mkOption {
-      type = lib.types.enum [
-        "tvdb"
-        "tvmaze"
-      ];
+      type = lib.types.enum [ "tvmaze" ];
       default = "tvmaze";
       description = "Episode metadata provider for the main lane (config key episode_api).";
     };
 
     kinderEpisodeApi = lib.mkOption {
-      type = lib.types.enum [
-        "tvdb"
-        "tvmaze"
-      ];
+      type = lib.types.enum [ "tvmaze" ];
       default = "tvmaze";
       description = "Episode metadata provider for the kinder lane — TvMaze (alias search, alive); TvDb search is dead upstream, German residue goes through the mnamer-tools picker.";
     };
@@ -315,15 +296,25 @@ in
     ignore = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [
-        ".*sample.*"
         # mnamer re.searches these against the FULL absolute path
-        # (re.IGNORECASE). The former "^RARBG.*" could never match (paths
-        # start with "/"); segment-anchor instead of plain substring so
-        # scene releases merely SUFFIXED with -RARBG still import —
-        # only RARBG-prefixed junk (RARBG.txt & co) is skipped.
+        # (re.IGNORECASE). End-anchor sample/trailer to the filename so
+        # "The.Sampler", "Trailer.Park.Boys" and "...Hallows.Part2" stay
+        # importable; only "<name>.sample.<ext>" / "<name>.trailer.<ext>"
+        # extras are skipped.
+        "(?:^|[/._ -])sample\\.[^./]+$"
+        # Sample folders and "sample-…" extras (the pattern above only
+        # catches "<name>.sample.<ext>").
+        "(?:^|/)samples?/"
+        "(?:^|/)sample-"
+        # The former "^RARBG.*" could never match (paths start with "/");
+        # segment-anchor instead of plain substring so scene releases
+        # merely SUFFIXED with -RARBG still import — only RARBG-prefixed
+        # junk (RARBG.txt & co) is skipped.
         "(^|/)RARBG.*"
-        ".*\\.part[0-9]+.*"
-        ".*\\btrailer\\b.*"
+        # Case-sensitive on purpose: ".part1.mkv" is an incomplete-download
+        # fragment, while "...Part2.mkv" is a real title.
+        "(?-i:\\.part[0-9]+)\\.[^./]+$"
+        "(?:^|[/._ -])trailer\\.[^./]+$"
       ];
       description = "Regex patterns to ignore (matched against full paths).";
     };
@@ -361,11 +352,11 @@ in
     replaceAfter = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = {
-        # "&" = "and" removed 2026-11-17: canonical titles keep the "&"
-        # (mnamer language=de writes the TMDB title verbatim, and silo's
-        # matcher doesn't normalize and→& — scene-style "and" names were
-        # exactly the batch that failed auto-matching). "&" is
-        # filesystem/NFS-safe.
+        # "&" = "and" removed 2026-11-17 (silo's matcher didn't normalize
+        # and→&). Note mnamer 2.7.2's str_sanitize strips "&" outright
+        # regardless, so library names contain neither "&" nor "and";
+        # doer mirrors that sanitizer. "@"/";" are replaced before the
+        # sanitize pass, so they survive as "at"/",".
         "@" = "at";
         ";" = ",";
       };
@@ -385,10 +376,6 @@ in
 
   config = lib.mkIf cfg.enable {
     assertions = [
-      {
-        assertion = resolvedPackage != null;
-        message = "features.mnamer.enable is true, but no mnamer package was found. Set features.mnamer.package explicitly.";
-      }
       {
         assertion = cfg.noGuess;
         message = "features.mnamer.noGuess must be true — unattended guessing renames unmatched files into the libraries.";
@@ -432,8 +419,8 @@ in
       }
     ];
 
-    environment.systemPackages = lib.mkIf (resolvedPackage != null) [
-      resolvedPackage
+    environment.systemPackages = [
+      cfg.package
       mnamerTools
       doer
     ];

@@ -11,6 +11,7 @@
 
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -18,6 +19,9 @@ import urllib.request
 TVMAZE_BASE = "https://api.tvmaze.com"
 
 _ID_RE = re.compile(r"^(?:(tvdb|tvmaze)-)?(\d+)$", re.I)
+_RETRY_STATUS = {408, 429, 500, 502, 503, 504}
+_MAX_ATTEMPTS = 3
+_RETRY_BASE = 1.0
 
 # Process-wide cache of raw episode lists keyed by normalized show id ("tvmaze:<int>").
 _EPISODE_CACHE = {}
@@ -27,19 +31,41 @@ class ProviderError(RuntimeError):
     """Raised on network, upstream API, or unsupported-provider failures."""
 
 
+def _retry_delay(exc, attempt):
+    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+    if retry_after:
+        try:
+            return min(float(retry_after), 30.0)
+        except ValueError:
+            pass
+    return min(_RETRY_BASE * (2**attempt), 10.0)
+
+
 def _http_json(url, params=None, headers=None, timeout=10):
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers=headers or {})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            return None
-        raise ProviderError(f"HTTP {exc.code} from {url}") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise ProviderError(f"Network error for {url}: {exc}") from exc
+    for attempt in range(_MAX_ATTEMPTS):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", "replace")
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ProviderError(f"Invalid JSON from {url}: {exc}") from exc
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            if exc.code in _RETRY_STATUS and attempt + 1 < _MAX_ATTEMPTS:
+                time.sleep(_retry_delay(exc, attempt))
+                continue
+            raise ProviderError(f"HTTP {exc.code} from {url}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt + 1 < _MAX_ATTEMPTS:
+                time.sleep(min(_RETRY_BASE * (2**attempt), 10.0))
+                continue
+            raise ProviderError(f"Network error for {url}: {exc}") from exc
+    raise ProviderError(f"Retries exhausted for {url}")
 
 
 def _split(show_id):

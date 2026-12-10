@@ -1,9 +1,24 @@
 import unittest
+import urllib.error
 from unittest import mock
 
 import _harness  # noqa: F401
 import canned_tvmaze
 import media_provider
+
+
+class _Response:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def read(self):
+        return self.payload
 
 
 class TestProvider(unittest.TestCase):
@@ -45,3 +60,32 @@ class TestProvider(unittest.TestCase):
             media_provider.get_episodes("74191")
         ep_calls = [u for u in canned_tvmaze.CALLS if u.endswith("/episodes")]
         self.assertEqual(len(ep_calls), 1)
+
+    def test_m7_invalid_json_is_provider_error(self):
+        with mock.patch(
+            "media_provider.urllib.request.urlopen",
+            return_value=_Response(b"<html>not json</html>"),
+        ):
+            with self.assertRaises(media_provider.ProviderError):
+                media_provider._http_json("https://api.tvmaze.com/x")
+
+    def test_m8_retries_rate_limit(self):
+        rate_limited = urllib.error.HTTPError(
+            "https://api.tvmaze.com/x", 429, "Too Many Requests", {"Retry-After": "0"}, None
+        )
+        with mock.patch(
+            "media_provider.urllib.request.urlopen",
+            side_effect=[rate_limited, _Response(b'{"ok": true}')],
+        ) as urlopen, mock.patch("media_provider.time.sleep") as sleep:
+            self.assertEqual(media_provider._http_json("https://api.tvmaze.com/x"), {"ok": True})
+        self.assertEqual(urlopen.call_count, 2)
+        sleep.assert_called_once_with(0.0)
+
+    def test_m9_404_returns_none(self):
+        missing = urllib.error.HTTPError(
+            "https://api.tvmaze.com/x", 404, "Not Found", {}, None
+        )
+        with mock.patch(
+            "media_provider.urllib.request.urlopen", side_effect=missing
+        ):
+            self.assertIsNone(media_provider._http_json("https://api.tvmaze.com/x"))

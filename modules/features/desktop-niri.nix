@@ -15,22 +15,29 @@ let
   noctaliaPackage = config.home-manager.users.${mainUser}.programs.noctalia.package;
 
   # Locks the session once the Noctalia shell is up after greetd autologin.
-  # Uptime-gated so only the autologin boot locks: a session starting later
-  # (logout -> greeter login, rebuild-test session bounces) already had an
-  # authentication and must not be asked for the password twice. The
-  # noctalia user service being started does not guarantee its IPC socket
-  # is listening yet, so retry briefly. `noctalia msg session lock` is the
-  # same IPC the Mod+L bind uses (home/niri.nix).
+  # The marker is created by the initial_session command below, not from
+  # uptime: /proc/uptime keeps counting through a long LUKS prompt, so an
+  # uptime gate silently skipped the lock after a slow unlock. A session
+  # starting later (logout -> greeter login, rebuild-test session bounces)
+  # already authenticated and must not be asked for the password twice.
+  # The noctalia user service being started does not guarantee its IPC
+  # socket is listening yet, so retry briefly. On failure, remove the
+  # marker and quit niri rather than leaving an unlocked desktop running.
   noctaliaLockAtBoot = pkgs.writeShellScript "noctalia-lock-at-boot" ''
-    if [ "$(${pkgs.coreutils}/bin/cut -d. -f1 /proc/uptime)" -ge 240 ]; then
-      exit 0
-    fi
+    marker="''${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR not set}/autologin-lock"
     i=0
-    until ${noctaliaPackage}/bin/noctalia msg session lock; do
+    # timeout: a hung IPC call must not leave the session unlocked forever.
+    # 150 tries ≈ 30 s of boot-time retries at 0.2 s each.
+    until ${pkgs.coreutils}/bin/timeout 2 ${noctaliaPackage}/bin/noctalia msg session lock; do
       i=$((i + 1))
-      [ "$i" -ge 50 ] && exit 1
+      if [ "$i" -ge 150 ]; then
+        ${pkgs.coreutils}/bin/rm -f "$marker"
+        ${pkgs.niri}/bin/niri msg action quit --skip-confirmation || true
+        exit 1
+      fi
       ${pkgs.coreutils}/bin/sleep 0.2
     done
+    ${pkgs.coreutils}/bin/rm -f "$marker"
   '';
 in
 {
@@ -80,6 +87,10 @@ in
             assertion = !config.features.desktop-gnome.enable;
             message = "features.desktop-niri and features.desktop-gnome are mutually exclusive — switch via the flake attrs (yoga = niri, yoga-gnome = GNOME)";
           }
+          {
+            assertion = !(cfg.greeter.autoLogin && !cfg.greeter.enable);
+            message = "features.desktop-niri.greeter.autoLogin requires greeter.enable = true — without the greeter there is no greetd initial_session to autologin.";
+          }
         ];
 
         # niri session + portals (xdg-desktop-portal-gnome for screencast,
@@ -104,14 +115,23 @@ in
         # as the no-dbus-tools fallback — neutered to a no-op here, the
         # tool ships in the system path on every NixOS. --replace-fail
         # trips the build the moment the upstream script changes.
-        programs.niri.package = pkgs.niri.overrideAttrs (old: {
-          postPatch = (old.postPatch or "") + ''
-            substituteInPlace resources/niri-session \
+        #
+        # Patch only the installed script: overrideAttrs would force a
+        # local Rust rebuild (and test run) of niri itself.
+        programs.niri.package = pkgs.symlinkJoin {
+          name = "niri-${pkgs.niri.version}";
+          paths = [ pkgs.niri ];
+          inherit (pkgs.niri) passthru meta version;
+          postBuild = ''
+            rm "$out/bin/niri-session"
+            cp "${pkgs.niri}/bin/niri-session" "$out/bin/niri-session"
+            chmod +w "$out/bin/niri-session"
+            substituteInPlace "$out/bin/niri-session" \
               --replace-fail "systemctl --user import-environment" ":" \
               --replace-fail "dbus-update-activation-environment --all" \
               "dbus-update-activation-environment --systemd --all"
           '';
-        });
+        };
 
         # Battery widget / power info (not covered by the shell's HM module).
         services.upower.enable = true;
@@ -138,10 +158,11 @@ in
           # XDG_DATA_DIRS, which current-system/sw/share covers.
           adw-gtk3
           # The XF86 binds in home/niri.nix spawn these (volume/brightness/
-          # media keys) — without them here the FN keys are dead.
+          # media keys) — without them here the FN keys are dead. Volume
+          # binds use wpctl from wireplumber (modules/core/audio.nix); no
+          # PulseAudio package needed.
           brightnessctl
           playerctl
-          pulseaudio
         ];
 
         # gnome-keyring: PAM auto_start wires the daemon into both session
@@ -222,7 +243,15 @@ in
         # boot — after logout greetd falls back to default_session (the
         # greeter above).
         services.greetd.settings.initial_session = {
-          command = "${config.programs.niri.package}/bin/niri-session";
+          # touch the lock marker before the session starts; the
+          # noctalia-lock-at-boot unit is gated on it instead of uptime.
+          # greetd runs the command as `exec <command>`, so the touch and
+          # the niri start must live in one script — `touch … && exec
+          # niri-session` would exec touch and never reach niri.
+          command = "${pkgs.writeShellScript "niri-autologin" ''
+            ${pkgs.coreutils}/bin/touch "''${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR not set}/autologin-lock" || exit 1
+            exec ${config.programs.niri.package}/bin/niri-session
+          ''}";
           user = mainUser;
         };
 
@@ -236,6 +265,9 @@ in
           Unit = {
             Description = "Lock the session after greetd autologin (auth moves to the Noctalia lock screen)";
             After = [ "graphical-session.target" ];
+            # Only the greetd initial_session creates this marker; greeter
+            # logins and later session starts skip the unit entirely.
+            ConditionPathExists = "%t/autologin-lock";
           };
           Service = {
             Type = "oneshot";

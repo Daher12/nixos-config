@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ import canned_tvmaze
 import fake_mnamer
 import media_provider
 import mnamer_tools
+from mnamer_ui import UI
 
 FMT = "{series}/Season {season:02}/{series} - S{season:02}E{episode:02} - {title}.{extension}"
 
@@ -176,6 +178,111 @@ class TestTools(unittest.TestCase):
             rows = mnamer_tools.scan_lane("/bin/true", self.lane, self.cfg)
         statuses = sorted(r["status"] for r in rows)
         self.assertEqual(statuses, ["collision", "matched"])
+
+    def test_o7_actual_destination_and_plain_sidecar(self):
+        src = _touch(os.path.join(self.lane, "Show 01.mkv"), data=b"0123456789")
+        sc = _touch(os.path.join(self.lane, "Show 01.srt"), data=b"subtitle")
+        preview = os.path.join(self.dest, "Preview Name.mkv")
+        actual = os.path.join(self.dest, "Different Name.mkv")
+
+        def fake(argv, **_kwargs):
+            os.makedirs(os.path.dirname(actual), exist_ok=True)
+            shutil.move(src, actual)
+            out = (
+                'Processing Episode "Show 01.mkv" (10B)\n'
+                f"{src}\n"
+                "using tvmaze\n\n"
+                "search parameters\n"
+                " - series = Show\n"
+                " - season = 1\n"
+                " - episode = 1\n\n"
+                f"moving to {actual}\n\n"
+                "1 out of 1 files processed successfully\n"
+            )
+            return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+        confirmed = [{"source": src, "basename": "Show 01.mkv", "destination": preview}]
+        out = io.StringIO()
+        with mock.patch("subprocess.run", fake), redirect_stdout(out):
+            moved, failed = mnamer_tools.move_confirmed(
+                "/bin/true", self.cfg, confirmed, self.lane, UI(ascii_mode=True)
+            )
+        self.assertEqual((moved, failed), (1, 0))
+        self.assertTrue(os.path.exists(actual))
+        self.assertFalse(os.path.exists(sc))
+        self.assertTrue(os.path.exists(os.path.splitext(actual)[0] + ".srt"))
+        self.assertNotIn("not moved", out.getvalue())
+
+    def test_o8_unknown_destination_counts_as_failed(self):
+        src = _touch(os.path.join(self.lane, "Show 02.mkv"), data=b"0123456789")
+
+        def fake(argv, **_kwargs):
+            # A delete-only "move": source gone, nothing at any destination.
+            os.unlink(src)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        confirmed = [
+            {
+                "source": src,
+                "basename": "Show 02.mkv",
+                "destination": os.path.join(self.dest, "Preview Name.mkv"),
+            }
+        ]
+        out = io.StringIO()
+        with mock.patch("subprocess.run", fake), redirect_stdout(out):
+            moved, failed = mnamer_tools.move_confirmed(
+                "/bin/true", self.cfg, confirmed, self.lane, UI(ascii_mode=True)
+            )
+        self.assertEqual((moved, failed), (0, 1))
+        self.assertIn("not moved", out.getvalue())
+
+    def test_o9_same_basename_in_subfolders_keyed_by_source(self):
+        a = _touch(os.path.join(self.lane, "a", "Same.mkv"), data=b"aaaa")
+        b = _touch(os.path.join(self.lane, "b", "Same.mkv"), data=b"bbbbbb")
+        dst_a = os.path.join(self.dest, "A.mkv")
+        dst_b = os.path.join(self.dest, "B.mkv")
+
+        def fake(argv, **_kwargs):
+            lines = []
+            for src, dst in ((a, dst_a), (b, dst_b)):
+                lines += [
+                    f'Processing Episode "{os.path.basename(src)}" ({os.path.getsize(src)}B)',
+                    src,
+                    "using tvmaze",
+                    "",
+                    f"moving to {dst}",
+                    "",
+                ]
+                shutil.move(src, dst)
+            lines.append("2 out of 2 files processed successfully")
+            return subprocess.CompletedProcess(argv, 0, stdout="\n".join(lines) + "\n", stderr="")
+
+        confirmed = [
+            {"source": a, "basename": "Same.mkv", "destination": os.path.join(self.dest, "PA.mkv")},
+            {"source": b, "basename": "Same.mkv", "destination": os.path.join(self.dest, "PB.mkv")},
+        ]
+        out = io.StringIO()
+        with mock.patch("subprocess.run", fake), redirect_stdout(out):
+            moved, failed = mnamer_tools.move_confirmed(
+                "/bin/true", self.cfg, confirmed, self.lane, UI(ascii_mode=True)
+            )
+        self.assertEqual((moved, failed), (2, 0))
+        self.assertTrue(os.path.exists(dst_a))
+        self.assertTrue(os.path.exists(dst_b))
+
+    def test_s4_matched_multi_episode_demoted(self):
+        _touch(os.path.join(self.lane, "Show.S01E01E02.mkv"))
+        _touch(os.path.join(self.lane, "Other.S01E03.mkv"))
+        fake = fake_mnamer.FakeMnamer(
+            verdicts={"Show.S01E01E02.mkv": "matched", "Other.S01E03.mkv": "matched"},
+            dest_dir=self.dest,
+        )
+        with mock.patch("subprocess.run", fake):
+            rows = mnamer_tools.scan_lane("/bin/true", self.lane, self.cfg)
+        by_name = {r["basename"]: r for r in rows}
+        self.assertEqual(by_name["Show.S01E01E02.mkv"]["status"], "unmatched")
+        self.assertIn("multi-episode", by_name["Show.S01E01E02.mkv"]["reason"])
+        self.assertEqual(by_name["Other.S01E03.mkv"]["status"], "matched")
 
     def test_v1_skip_detected(self):
         _touch(os.path.join(self.lane, "A.S01E01.mkv"))

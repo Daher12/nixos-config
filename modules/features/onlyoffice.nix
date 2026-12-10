@@ -81,6 +81,13 @@ in
                 ln -s "$d" "$out/share/$(basename "$d")"
               done
               for f in ${cfg.package}/share/applications/*.desktop; do
+                # The Exec rewrite below is a no-op if upstream moves the
+                # binary; fail the build instead of silently losing the
+                # cursor sizing.
+                if ! grep -Fq "${cfg.package}/bin/onlyoffice-desktopeditors" "$f"; then
+                  echo "onlyoffice: $f no longer references ${cfg.package}/bin/onlyoffice-desktopeditors" >&2
+                  exit 1
+                fi
                 # Strip the text/* MimeType claims (text/plain, text/markdown,
                 # text/csv, text/tab-separated-values): OnlyOffice otherwise
                 # wins gio's fallback for plain-text subtypes (json, nix, sh,

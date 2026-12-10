@@ -16,7 +16,10 @@ in
     autoLogin = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Enable automatic login";
+      description = ''
+        Enable GDM automatic login. Note: GDM starts the GNOME session
+        unlocked; unlike the niri profile there is no lock-screen gate.
+      '';
     };
 
     autoLoginUser = lib.mkOption {
@@ -27,11 +30,12 @@ in
 
     experimentalFeatures = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [
-        "scale-monitor-framebuffer"
-        "xwayland-native-scaling"
-      ];
-      description = "Mutter experimental features";
+      default = [ ];
+      # Mutter 50.6 only recognizes kms-modifiers and autoclose-xwayland;
+      # the old scale-monitor-framebuffer / xwayland-native-scaling names
+      # are gone (fractional scaling is default now) and only produced
+      # "Unknown experimental feature" warnings.
+      description = "Mutter experimental features (Mutter 50: kms-modifiers, autoclose-xwayland)";
     };
   };
 
