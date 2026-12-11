@@ -23,6 +23,52 @@
 
 let
   dig = lib.getExe' pkgs.bind.dnsutils "dig";
+
+  fakeVirsh = pkgs.writeShellScript "libvirt-default-network-fake-virsh" ''
+    set -eu
+    state=/tmp/libvirt-default-network-test-state
+    mkdir -p "$state"
+    printf '%s\n' "$*" >> "$state/log"
+
+    if [ "$1" = "-c" ]; then
+      shift 2
+    fi
+
+    cmd="$1"
+    shift
+
+    case "$cmd" in
+      net-list)
+        if [ -f "$state/network.xml" ]; then
+          printf 'default\n'
+        fi
+        ;;
+      net-dumpxml)
+        if [ ! -f "$state/network.xml" ]; then
+          echo "Network not found" >&2
+          exit 1
+        fi
+        cat "$state/network.xml"
+        ;;
+      net-define)
+        cp "$1" "$state/network.xml"
+        ;;
+      net-undefine)
+        rm -f "$state/network.xml"
+        ;;
+      net-destroy) ;;
+      list) ;;  # no running domains
+      net-autostart) ;;
+      net-info)
+        printf 'Active: yes\n'
+        ;;
+      net-start) ;;
+      *)
+        echo "unexpected command: $cmd $*" >&2
+        exit 2
+        ;;
+    esac
+  '';
 in
 {
   virbr0-firewall = testers.runNixOSTest {
@@ -116,6 +162,8 @@ in
     };
 
     testScript = ''
+      import re
+
       start_all()
 
       server.wait_for_unit("systemd-networkd.service")
@@ -149,10 +197,42 @@ in
       server.succeed("${lib.getExe pkgs.curl} -sf -o /dev/null http://127.0.0.1:8080/")
       client.fail("timeout 5 ${lib.getExe pkgs.netcat} -z 192.168.122.1 8080")
 
-      # Ruleset shape: the three scoped virbr0 rules are actually loaded.
-      server.succeed("nft list ruleset | grep -F 'iifname \"virbr0\" udp dport 67 accept'")
-      server.succeed("nft list ruleset | grep -F 'iifname \"virbr0\" udp dport 53 accept'")
-      server.succeed("nft list ruleset | grep -F 'iifname \"virbr0\" tcp dport 53 accept'")
+      # Ruleset shape: scoped virbr0 rules are actually loaded.
+      rules = server.succeed("nft list ruleset")
+      assert re.search(r'iifname "virbr0" udp dport \{ 53, 67 \} accept', rules), rules
+      assert re.search(r'iifname "virbr0" tcp dport 53 accept', rules), rules
+
+      # Network-sync unit: a second run over an in-sync network performs no
+      # destroy/undefine/redefine. Run the generated script against a stateful
+      # fake virsh so this does not require libvirtd in the test VM.
+      exec_start = server.succeed(
+          "systemctl show libvirt-default-network.service -p ExecStart --value"
+      ).strip()
+      match = re.search(r"path=([^ ;]+)", exec_start)
+      assert match is not None, exec_start
+      service_script = match.group(1)
+
+      test_root = "/tmp/libvirt-default-network-test"
+      fake_virsh = "${fakeVirsh}"
+      state_dir = test_root + "-state"
+      service_copy = test_root + "-service"
+
+      server.succeed(f"mkdir -p {state_dir}")
+      server.succeed(f"cp {service_script} {service_copy}")
+      server.succeed(f"chmod +x {service_copy}")
+
+      server.succeed(
+          f"sed -i 's|${pkgs.libvirt}/bin/virsh|{fake_virsh}|g' {service_copy}"
+      )
+      server.succeed(f"rm -f {state_dir}/log {state_dir}/network.xml")
+
+      server.succeed(service_copy)
+      server.succeed(service_copy)
+
+      sync_log = server.succeed(f"cat {state_dir}/log")
+      assert sync_log.count(" net-define ") == 1, sync_log
+      assert " net-destroy " not in sync_log, sync_log
+      assert " net-undefine " not in sync_log, sync_log
     '';
   };
 }

@@ -8,7 +8,13 @@
 
 let
   cfg = config.features.virtualization;
-  filesystemType = config.features.filesystem.type;
+
+  hostnameLabel = lib.types.strMatching "[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?";
+
+  ipv4Octet = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])";
+  ipv4Address = lib.types.strMatching "${ipv4Octet}([.]${ipv4Octet}){3}";
+
+  macAddress = lib.types.strMatching "[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}";
 in
 {
   options.features.virtualization = {
@@ -43,7 +49,7 @@ in
             {
               options = {
                 name = lib.mkOption {
-                  type = lib.types.str;
+                  type = hostnameLabel;
                   default = name;
                   description = "Libvirt domain name for this guest";
                 };
@@ -76,16 +82,17 @@ in
                 };
 
                 ip = lib.mkOption {
-                  type = with lib.types; nullOr str;
+                  type = with lib.types; nullOr ipv4Address;
                   default = null;
                   description = ''
-                    Optional fixed guest IPv4 address.
-                    Leave null to let libvirt DHCP assign an address dynamically.
+                    Optional fixed guest IPv4 address inside 192.168.122.0/24.
+                    Recommended addresses are 192.168.122.2 through 192.168.122.99,
+                    outside the dynamic DHCP range. Leave null for dynamic DHCP.
                   '';
                 };
 
                 mac = lib.mkOption {
-                  type = with lib.types; nullOr str;
+                  type = with lib.types; nullOr macAddress;
                   default = null;
                   description = ''
                     Optional guest MAC address.
@@ -104,6 +111,29 @@ in
 
   config = lib.mkIf cfg.enable (
     let
+      guestList = lib.attrValues cfg.guests;
+      guestNames = map (guest: guest.name) guestList;
+      guestIps = lib.filter (ip: ip != null) (map (guest: guest.ip) guestList);
+      guestMacs = lib.filter (mac: mac != null) (map (guest: guest.mac) guestList);
+
+      isUnique = list: builtins.length (lib.unique list) == builtins.length list;
+
+      imagesPath = "/var/lib/libvirt/images";
+      imageMountPoint =
+        let
+          mountPoints = lib.attrNames config.fileSystems;
+          matching = lib.filter (
+            mountPoint:
+            mountPoint == "/" || mountPoint == imagesPath || lib.hasPrefix "${mountPoint}/" imagesPath
+          ) mountPoints;
+        in
+        if matching == [ ] then
+          "/"
+        else
+          lib.head (lib.sort (a: b: builtins.stringLength a > builtins.stringLength b) matching);
+      imageFs = config.fileSystems.${imageMountPoint} or { };
+      imageFsType = imageFs.fsType or null;
+
       guests = lib.mapAttrs (
         guestName: guest:
         let
@@ -127,19 +157,16 @@ in
 
             state=$($virsh domstate "${guest.name}" 2>/dev/null | tr -d '[:space:]')
 
-            if [ "$state" != "running" ]; then
-              echo "Starting ${guest.name}..."
-              $virsh start "${guest.name}"
-              echo "Waiting for guest to boot..."
-              for _ in $(seq 1 30); do
-                sleep 2
-                state=$($virsh domstate "${guest.name}" 2>/dev/null | tr -d '[:space:]')
-                if [ "$state" = "running" ]; then
-                  sleep 5
-                  break
-                fi
-              done
-            fi
+            case "$state" in
+              running) ;;
+              paused)
+                $virsh resume "${guest.name}"
+                ;;
+              *)
+                echo "Starting ${guest.name}..."
+                $virsh start "${guest.name}"
+                ;;
+            esac
 
             exec $viewer --full-screen --connect "qemu:///system" "${guest.name}"
           '';
@@ -147,27 +174,23 @@ in
         {
           inherit launcher;
 
-          icon = pkgs.stdenv.mkDerivation {
-            pname = "${guestName}-icon";
-            version = "1.0";
-            dontUnpack = true;
-            installPhase = ''
-                mkdir -p $out/share/icons/hicolor/256x256/apps
-                cat > $out/share/icons/hicolor/256x256/apps/${guestName}.svg <<'SVG'
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-                  <rect width="256" height="256" rx="32" fill="${guest.iconColor}"/>
-                  <g fill="#fff">
-                    <rect x="28" y="28" width="100" height="100" rx="8"/>
-                    <rect x="148" y="28" width="100" height="100" rx="8"/>
-                    <rect x="28" y="148" width="100" height="100" rx="8"/>
-                    <rect x="148" y="148" width="100" height="100" rx="8"/>
-                  </g>
-                  ${lib.optionalString (guest.badge != null) ''
-                    <rect x="140" y="196" width="108" height="42" rx="12" fill="#1f2937"/>
-                    <text x="194" y="224" font-family="sans-serif" font-size="26" font-weight="bold" fill="#fff" text-anchor="middle">${guest.badge}</text>
-                  ''}
-                </svg>
-              SVG
+          icon = pkgs.writeTextFile {
+            name = "${guestName}-icon";
+            destination = "/share/icons/hicolor/256x256/apps/${guestName}.svg";
+            text = ''
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+                <rect width="256" height="256" rx="32" fill="${lib.escapeXML guest.iconColor}"/>
+                <g fill="#fff">
+                  <rect x="28" y="28" width="100" height="100" rx="8"/>
+                  <rect x="148" y="28" width="100" height="100" rx="8"/>
+                  <rect x="28" y="148" width="100" height="100" rx="8"/>
+                  <rect x="148" y="148" width="100" height="100" rx="8"/>
+                </g>
+                ${lib.optionalString (guest.badge != null) ''
+                  <rect x="140" y="196" width="108" height="42" rx="12" fill="#1f2937"/>
+                  <text x="194" y="224" font-family="sans-serif" font-size="26" font-weight="bold" fill="#fff" text-anchor="middle">${lib.escapeXML guest.badge}</text>
+                ''}
+              </svg>
             '';
           };
 
@@ -196,7 +219,7 @@ in
 
       # pkgs.virtio-win installs the *extracted* ISO tree; .src is the
       # pristine upstream ISO, which is what virt-manager can attach as a CDROM.
-      virtioWinIso = pkgs.virtio-win.src;
+      virtioWinIsoSrc = pkgs.virtio-win.src;
 
       dhcpReservations = lib.concatStrings (
         lib.mapAttrsToList (
@@ -227,10 +250,35 @@ in
       assertions = [
         {
           assertion =
-            config.features.filesystem.type != "btrfs"
-            || lib.elem "discard=async" config.fileSystems."/".options
+            imageFsType != "btrfs"
+            || lib.elem "discard=async" (imageFs.options or [ ])
             || config.services.fstrim.enable;
           message = "features.virtualization: btrfs +C flag requires either discard=async or periodic fstrim for proper TRIM";
+        }
+        {
+          assertion = isUnique guestNames;
+          message = "features.virtualization: guest.name values must be unique";
+        }
+        {
+          assertion = isUnique guestIps;
+          message = "features.virtualization: fixed guest IP addresses must be unique";
+        }
+        {
+          assertion = isUnique guestMacs;
+          message = "features.virtualization: guest MAC addresses must be unique";
+        }
+        {
+          assertion = lib.all (
+            guest:
+            guest.ip == null
+            ||
+              lib.take 3 (lib.splitString "." guest.ip) == [
+                "192"
+                "168"
+                "122"
+              ]
+          ) guestList;
+          message = "features.virtualization: fixed guest IP addresses must be inside 192.168.122.0/24";
         }
       ];
 
@@ -248,7 +296,7 @@ in
           firewallBackend = "iptables";
           onBoot = "ignore";
           onShutdown = "shutdown";
-          shutdownTimeout = 10;
+          shutdownTimeout = 120;
 
           qemu = {
             package = pkgs.qemu_kvm;
@@ -289,15 +337,16 @@ in
       # observed 2026-09-30). Open the two ports the default network's
       # dnsmasq actually needs instead of blanket-trusting the bridge —
       # guests keep reaching ONLY DHCP and DNS on the host, nothing else.
-      # extraInputRules is nftables-only (silently ignored on the
-      # iptables backend, where libvirt's rules coexist with the NixOS
-      # firewall in the same table anyway). Behavior is pinned by
+      # Per-interface rules work with either NixOS firewall backend;
+      # libvirtd.firewallBackend is independent. Behavior is pinned by
       # tests/virbr0-firewall.nix.
-      networking.firewall.extraInputRules = ''
-        iifname "virbr0" udp dport 67 accept comment "libvirt default network: DHCP"
-        iifname "virbr0" udp dport 53 accept comment "libvirt default network: DNS"
-        iifname "virbr0" tcp dport 53 accept comment "libvirt default network: DNS (TCP fallback)"
-      '';
+      networking.firewall.interfaces.virbr0 = {
+        allowedUDPPorts = [
+          53
+          67
+        ];
+        allowedTCPPorts = [ 53 ];
+      };
 
       users.users.${mainUser}.extraGroups = lib.mkAfter [
         "libvirtd"
@@ -305,24 +354,15 @@ in
       ];
 
       users.users.qemu-libvirtd.extraGroups = lib.mkAfter [
+        "libvirtd"
         "kvm"
-        "input" # Required for evdev passthrough (not in core/users.nix for this user)
+        "input" # Unix permissions for evdev passthrough; libvirt's cgroup device filter must also allow the device
       ];
 
       services.udev.extraRules = ''
         KERNEL=="kvm", GROUP="kvm", MODE="0660"
-        SUBSYSTEM=="vfio", OWNER="root", GROUP="kvm"
+        SUBSYSTEM=="vfio", OWNER="root", GROUP="kvm", MODE="0660"
       '';
-
-      # Allow QEMU (non-root) to lock memory for Hugepages
-      security.pam.loginLimits = [
-        {
-          domain = "qemu-libvirtd";
-          type = "-";
-          item = "memlock";
-          value = "unlimited";
-        }
-      ];
 
       security.polkit.extraConfig = ''
         polkit.addRule(function(action, subject) {
@@ -339,12 +379,17 @@ in
         tmpfiles.rules = [
           "d /var/lib/libvirt/images 0775 root libvirtd - -"
         ]
-        ++ lib.optionals (filesystemType == "btrfs") [
+        ++ lib.optionals (imageFsType == "btrfs") [
           "h /var/lib/libvirt/images - - - - +C"
         ]
         ++ lib.optionals cfg.virtioWinIso [
-          "L+ /var/lib/libvirt/images/virtio-win.iso - - - - ${virtioWinIso}"
+          "L+ /var/lib/libvirt/images/virtio-win.iso - - - - ${virtioWinIsoSrc}"
+        ]
+        ++ lib.optionals (!cfg.virtioWinIso) [
+          "r /var/lib/libvirt/images/virtio-win.iso - - - -"
         ];
+
+        services.libvirtd.serviceConfig.LimitMEMLOCK = "infinity";
 
         services.libvirt-default-network = {
           description = "Ensure libvirt default network exists and is active";
@@ -370,21 +415,44 @@ in
               # nixpkgs-bump unit restart), unplugging the NIC of any
               # running guest: VMs randomly lost networking (observed
               # 2026-09). Normalize both sides before comparing.
-              norm() { sed -e 's|<uuid>[^<]*</uuid>||' -e "s|<mac address='[^']*'/>||" | tr -d ' \n\t'; }
-              current_xml=$(${virsh} net-dumpxml default 2>/dev/null | norm || true)
+              norm() { sed -e 's|<uuid>[^<]*</uuid>||' -e "s|<mac address='[^']*'/>||" | tr -d '[:space:]'; }
               new_xml=$(norm < ${defaultNetworkXml})
-              if [ "$current_xml" != "$new_xml" ] && [ -n "$new_xml" ]; then
-                if [ -z "$current_xml" ]; then
+              if [ -n "$new_xml" ]; then
+                networks=$(${virsh} net-list --all --name) || {
+                  echo "libvirt-default-network: cannot list networks; not redefining blindly" >&2
+                  exit 1
+                }
+
+                if ! printf '%s\n' "$networks" | grep -qx default; then
                   ${virsh} net-define ${defaultNetworkXml}
-                elif [ -n "$(${virsh} list --state-running --name 2>/dev/null || true)" ]; then
-                  # Destroying the network would unplug running guests'
-                  # NICs without re-attaching them. Defer the redefine to
-                  # the next run instead (next boot / unit restart).
-                  echo "libvirt-default-network: XML drift detected, but domains are running — deferring redefine" >&2
                 else
-                  ${virsh} net-destroy default 2>/dev/null || true
-                  ${virsh} net-undefine default 2>/dev/null || true
-                  ${virsh} net-define ${defaultNetworkXml}
+                  if ! raw_current_xml=$(${virsh} net-dumpxml default 2>/dev/null); then
+                    echo "libvirt-default-network: cannot read current XML; not redefining blindly" >&2
+                    exit 1
+                  fi
+                  current_xml=$(printf '%s\n' "$raw_current_xml" | norm)
+                  if [ -z "$current_xml" ]; then
+                    echo "libvirt-default-network: empty current XML; not redefining blindly" >&2
+                    exit 1
+                  fi
+
+                  if [ "$current_xml" != "$new_xml" ]; then
+                    if running_domains=$(${virsh} list --state-running --name); then
+                      if [ -n "$running_domains" ]; then
+                        # Destroying the network would unplug running guests'
+                        # NICs without re-attaching them. Defer the redefine to
+                        # the next run instead (next boot / unit restart).
+                        echo "libvirt-default-network: XML drift detected, but domains are running — deferring redefine" >&2
+                      else
+                        ${virsh} net-destroy default 2>/dev/null || true
+                        ${virsh} net-undefine default 2>/dev/null || true
+                        ${virsh} net-define ${defaultNetworkXml}
+                      fi
+                    else
+                      echo "libvirt-default-network: cannot list running domains; not redefining blindly" >&2
+                      exit 1
+                    fi
+                  fi
                 fi
               fi
               ${virsh} net-autostart default >/dev/null 2>&1 || true
