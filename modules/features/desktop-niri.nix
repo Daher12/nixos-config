@@ -22,17 +22,17 @@ let
   # already authenticated and must not be asked for the password twice.
   # The noctalia user service being started does not guarantee its IPC
   # socket is listening yet, so retry briefly. On failure, remove the
-  # marker and quit niri rather than leaving an unlocked desktop running.
+  # marker and stop niri rather than leaving an unlocked desktop running.
   noctaliaLockAtBoot = pkgs.writeShellScript "noctalia-lock-at-boot" ''
     marker="''${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR not set}/autologin-lock"
-    i=0
-    # timeout: a hung IPC call must not leave the session unlocked forever.
-    # 150 tries ≈ 30 s of boot-time retries at 0.2 s each.
-    until ${pkgs.coreutils}/bin/timeout 2 ${noctaliaPackage}/bin/noctalia msg session lock; do
-      i=$((i + 1))
-      if [ "$i" -ge 150 ]; then
+    deadline=$((SECONDS + 10))
+    # A hung IPC call must not leave the session unlocked forever.
+    # Retry until a 10 s deadline; bound each IPC attempt to 1 s.
+    until ${pkgs.coreutils}/bin/timeout 1 ${noctaliaPackage}/bin/noctalia msg session lock; do
+      if [ "$SECONDS" -ge "$deadline" ]; then
         ${pkgs.coreutils}/bin/rm -f "$marker"
-        ${pkgs.niri}/bin/niri msg action quit --skip-confirmation || true
+        ${pkgs.coreutils}/bin/timeout 1 ${config.programs.niri.package}/bin/niri msg action quit --skip-confirmation \
+          || ${pkgs.systemd}/bin/systemctl --user stop niri.service
         exit 1
       fi
       ${pkgs.coreutils}/bin/sleep 0.2
@@ -84,7 +84,7 @@ in
       {
         assertions = [
           {
-            assertion = !config.features.desktop-gnome.enable;
+            assertion = !(config.features.desktop-gnome.enable or false);
             message = "features.desktop-niri and features.desktop-gnome are mutually exclusive — switch via the flake attrs (yoga = niri, yoga-gnome = GNOME)";
           }
           {
@@ -258,22 +258,32 @@ in
         # Autologin boots into a running session; authentication (and
         # gnome-keyring unlock) moves to the Noctalia lock screen — unlock
         # goes through PAM service "login", already keyring-wired above.
-        # The After= below is load-bearing: a unit wanted by a target with
-        # no ordering of its own would get an implicit After= FROM the
-        # target and stall the boot (~10 s per autologin boot, 2026-09-25).
-        home-manager.users.${mainUser}.systemd.user.services.noctalia-lock-at-boot = {
-          Unit = {
-            Description = "Lock the session after greetd autologin (auth moves to the Noctalia lock screen)";
-            After = [ "graphical-session.target" ];
-            # Only the greetd initial_session creates this marker; greeter
-            # logins and later session starts skip the unit entirely.
-            ConditionPathExists = "%t/autologin-lock";
+        # Ordering is load-bearing. Keep After=graphical-session.target
+        # (avoids the target implicit-ordering trap); noctalia.service is
+        # Type=notify, so After= it waits for actual IPC readiness. It is
+        # not Requires=: on noctalia startup timeout/failure this unit
+        # still runs, then fails closed by stopping niri.service.
+        home-manager.users.${mainUser}.systemd.user.services = {
+          noctalia.Service.TimeoutStartSec = 10;
+
+          noctalia-lock-at-boot = {
+            Unit = {
+              Description = "Lock the session after greetd autologin (auth moves to the Noctalia lock screen)";
+              After = [
+                "graphical-session.target"
+                "noctalia.service"
+              ];
+              PartOf = [ "graphical-session.target" ];
+              # Only the greetd initial_session creates this marker; greeter
+              # logins and later session starts skip the unit entirely.
+              ConditionPathExists = "%t/autologin-lock";
+            };
+            Service = {
+              Type = "oneshot";
+              ExecStart = "${noctaliaLockAtBoot}";
+            };
+            Install.WantedBy = [ "graphical-session.target" ];
           };
-          Service = {
-            Type = "oneshot";
-            ExecStart = "${noctaliaLockAtBoot}";
-          };
-          Install.WantedBy = [ "graphical-session.target" ];
         };
       })
     ]
