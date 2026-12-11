@@ -1,6 +1,7 @@
 import errno
 import io
 import os
+import signal
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -99,13 +100,16 @@ class TestDoer(unittest.TestCase):
         self.assertEqual(rc, 3)
         self.assertTrue(os.path.exists(files[0]))
 
-    def test_r6_existing_target_refuses_all(self):
+    def test_r6_existing_target_skips_only_that_group(self):
         files = [_touch(os.path.join(self.src, f"Yakari {i:02d}.avi")) for i in range(1, 3)]
         _touch(os.path.join(self.dest, "Yakari/Season 01/Yakari - S01E01 - Title 1x01.avi"))
         rc, out = self._run("74191", files, ["y", "y", "y"])
         self.assertEqual(rc, 1)
-        self.assertIn("target already exists", out)
-        self.assertTrue(all(os.path.exists(f) for f in files))
+        self.assertIn("target exists", out)
+        self.assertTrue(os.path.exists(files[0]))
+        self.assertTrue(
+            os.path.exists(os.path.join(self.dest, "Yakari/Season 02/Yakari - S02E01 - Title 2x01.avi"))
+        )
 
     def test_r7_sidecar_follows_and_r12_f3_summary(self):
         v = _touch(os.path.join(self.src, "Yakari 01.avi"))
@@ -134,19 +138,39 @@ class TestDoer(unittest.TestCase):
 
     def test_r10_exdev_copy_fallback(self):
         v1 = _touch(os.path.join(self.src, "Yakari 01.avi"), data=b"0123456789")
+        calls = {"n": 0}
 
-        def fail_exdev(_src, _dst):
-            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        def fail_first_exdev(src, dst):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            os.rename(src, dst)
 
         it = iter(["y", "y"])
         with mock.patch("media_provider._http_json", canned_tvmaze.fake_http), mock.patch(
             "builtins.input", lambda *_: next(it)
-        ), mock.patch("os.replace", side_effect=fail_exdev), redirect_stdout(io.StringIO()):
+        ), mock.patch("os.replace", side_effect=fail_first_exdev), redirect_stdout(io.StringIO()):
             rc = media_doer.run_doer("74191", [v1], self.dest, FMT, {}, self.ui)
         self.assertEqual(rc, 0)
         dst = os.path.join(self.dest, "Yakari/Season 01/Yakari - S01E01 - Title 1x01.avi")
         self.assertFalse(os.path.exists(v1))
         self.assertEqual(os.path.getsize(dst), 10)
+
+    def test_r30_failed_exdev_copy_keeps_source_and_no_part_file(self):
+        v1 = _touch(os.path.join(self.src, "Yakari 01.avi"), data=b"0123456789")
+        dst = os.path.join(self.dest, "out.avi")
+
+        def fail_exdev(_src, _dst):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+        with mock.patch("os.replace", side_effect=fail_exdev), mock.patch(
+            "shutil.copyfileobj", side_effect=OSError("copy failed")
+        ):
+            with self.assertRaises(OSError):
+                media_doer.move_file(v1, dst)
+        self.assertTrue(os.path.exists(v1))
+        self.assertFalse(os.path.exists(dst))
+        self.assertEqual([n for n in os.listdir(self.dest) if n.endswith(".part")], [])
 
     def test_r13_sxxexx_preassigned(self):
         v = _touch(os.path.join(self.src, "Yakari.S02E03.mkv"))
@@ -307,6 +331,10 @@ class TestDoer(unittest.TestCase):
             "Movie.DTS.5.1.mkv": "no number",
             "Movie.H.264.mkv": "no number",
             "Movie.1080p.WEB.x264.mkv": "no number",
+            "Show.German.AAC.2.0.mkv": "no number",
+            "Show.German.AAC2.0.x264.mkv": "no number",
+            "Show.German.DD+2.0.mkv": "no number",
+            "Show.German.EAC3.5.1.mkv": "no number",
         }
         for name, expected in cases.items():
             num, reason = media_doer.parse_own_number(os.path.join(self.src, name))
@@ -316,16 +344,37 @@ class TestDoer(unittest.TestCase):
             os.path.join(self.src, "Show.05.German.1080p.x264.mkv")
         )
         self.assertEqual(num, 5)
+        # An episode number before the first tag wins over numbers inside
+        # the tags (AAC.2.0 must not become the episode).
+        num, _reason = media_doer.parse_own_number(
+            os.path.join(self.src, "Show.05.German.AAC.2.0.mkv")
+        )
+        self.assertEqual(num, 5)
+        # A language word that is part of the title must not eat the number.
+        num, _reason = media_doer.parse_own_number(
+            os.path.join(self.src, "The.English.05.mkv")
+        )
+        self.assertEqual(num, 5)
 
     def test_r27_multi_episode_pattern(self):
         for name in (
             "Show.S01E01E02.mkv",
             "Show.S01E01-E02.mkv",
             "Show.S01E01-02.mkv",
+            "Show.S01E01-S01E02.mkv",
             "Show.S01E01.E02.mkv",
+            "Show.1x01-02.mkv",
+            "Show.1x01-1x02.mkv",
+            "Show.1x01x02.mkv",
         ):
             self.assertTrue(media_doer.is_multi_episode(os.path.join(self.src, name)), name)
-        for name in ("Show.S01E01.33.mkv", "Show.S01E04.7.Days.mkv", "Show.S01E01.mkv"):
+        for name in (
+            "Show.S01E01.33.mkv",
+            "Show.S01E04.7.Days.mkv",
+            "Show.S01E01.mkv",
+            "Show.1x01.mkv",
+            "Show.720x576.mkv",
+        ):
             self.assertFalse(media_doer.is_multi_episode(os.path.join(self.src, name)), name)
 
     def test_r28_sidecar_suffixes_restricted(self):
@@ -340,7 +389,94 @@ class TestDoer(unittest.TestCase):
     def test_r29_series_folder_fold_keeps_unicode(self):
         for name in ("Ärger", "Örger", "Shōgun", "Shgun"):
             os.makedirs(os.path.join(self.dest, name))
-        self.assertEqual(media_doer._existing_series_dir(self.dest, "Ärger"), "Ärger")
-        self.assertEqual(media_doer._existing_series_dir(self.dest, "Örger"), "Örger")
-        self.assertEqual(media_doer._existing_series_dir(self.dest, "Shōgun"), "Shōgun")
-        self.assertEqual(media_doer._existing_series_dir(self.dest, "Shgun"), "Shgun")
+        self.assertEqual(media_doer.existing_series_dir(self.dest, "Ärger"), "Ärger")
+        self.assertEqual(media_doer.existing_series_dir(self.dest, "Örger"), "Örger")
+        self.assertEqual(media_doer.existing_series_dir(self.dest, "Shōgun"), "Shōgun")
+        self.assertEqual(media_doer.existing_series_dir(self.dest, "Shgun"), "Shgun")
+
+    def test_r31_execute_moves_blocks_existing_episode(self):
+        src = _touch(os.path.join(self.src, "Yakari 01.avi"))
+        season = os.path.join(self.dest, "Yakari", "Season 01")
+        _touch(os.path.join(season, "Yakari - S01E01 - Other Title.avi"))
+        dst = os.path.join(season, "Yakari - S01E01 - Title 1x01.avi")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            moved, _sc, failed = media_doer.execute_moves([[(src, dst)]], self.ui)
+        self.assertEqual((moved, failed), (0, 1))
+        self.assertIn("already in library", out.getvalue())
+        self.assertTrue(os.path.exists(src))
+        self.assertFalse(os.path.exists(dst))
+
+    def test_r32_execute_moves_ignores_subtitle_for_episode_check(self):
+        src = _touch(os.path.join(self.src, "Yakari 01.avi"))
+        season = os.path.join(self.dest, "Yakari", "Season 01")
+        _touch(os.path.join(season, "Yakari - S01E01 - Title 1x01.de.srt"))
+        dst = os.path.join(season, "Yakari - S01E01 - Title 1x01.avi")
+        with redirect_stdout(io.StringIO()):
+            moved, _sc, failed = media_doer.execute_moves([[(src, dst)]], self.ui)
+        self.assertEqual((moved, failed), (1, 0))
+        self.assertTrue(os.path.exists(dst))
+
+    def test_r33_interrupt_deferred_to_group_boundary(self):
+        video = _touch(os.path.join(self.src, "Yakari 01.avi"))
+        sidecar = _touch(os.path.join(self.src, "Yakari 01.srt"))
+        later = _touch(os.path.join(self.src, "Yakari 02.avi"))
+        dst_video = os.path.join(self.dest, "one.avi")
+        dst_sidecar = os.path.join(self.dest, "one.srt")
+        dst_later = os.path.join(self.dest, "two.avi")
+        groups = [
+            [(video, dst_video), (sidecar, dst_sidecar)],
+            [(later, dst_later)],
+        ]
+        real_move = media_doer.move_file
+
+        def interrupting_move(src, dst):
+            real_move(src, dst)
+            if src == video:
+                signal.raise_signal(signal.SIGINT)
+
+        with mock.patch(
+            "media_doer.move_file", side_effect=interrupting_move
+        ), redirect_stdout(io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                media_doer.execute_moves(groups, self.ui)
+        # The interrupted group finished (sidecar included); the next one
+        # never started.
+        self.assertTrue(os.path.exists(dst_video))
+        self.assertTrue(os.path.exists(dst_sidecar))
+        self.assertTrue(os.path.exists(later))
+        self.assertFalse(os.path.exists(dst_later))
+
+    def test_r34_broken_stdout_does_not_abort_group(self):
+        video = _touch(os.path.join(self.src, "Yakari 01.avi"))
+        sidecar = _touch(os.path.join(self.src, "Yakari 01.srt"))
+        dst_video = os.path.join(self.dest, "one.avi")
+        dst_sidecar = os.path.join(self.dest, "one.srt")
+        real_print = print
+        calls = {"n": 0}
+
+        def flaky_print(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("broken pipe")
+            return real_print(*args, **kwargs)
+
+        with mock.patch(
+            "builtins.print", side_effect=flaky_print
+        ), redirect_stdout(io.StringIO()):
+            moved, sidecars, failed = media_doer.execute_moves(
+                [[(video, dst_video), (sidecar, dst_sidecar)]], self.ui
+            )
+        self.assertEqual((moved, sidecars, failed), (1, 1, 0))
+        self.assertTrue(os.path.exists(dst_video))
+        self.assertTrue(os.path.exists(dst_sidecar))
+
+    def test_r35_subtitle_destination_not_blocked_by_existing_video(self):
+        src = _touch(os.path.join(self.src, "Yakari 01.de.srt"))
+        season = os.path.join(self.dest, "Yakari", "Season 01")
+        _touch(os.path.join(season, "Yakari - S01E01 - Title 1x01.mkv"))
+        dst = os.path.join(season, "Yakari - S01E01 - Title 1x01.de.srt")
+        with redirect_stdout(io.StringIO()):
+            moved, _sc, failed = media_doer.execute_moves([[(src, dst)]], self.ui)
+        self.assertEqual((moved, failed), (1, 0))
+        self.assertTrue(os.path.exists(dst))

@@ -19,7 +19,6 @@ import argparse
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 
@@ -28,7 +27,10 @@ import media_provider
 from mnamer_ui import Box, UI
 
 MASK = {"mkv", "mp4", "m4v", "avi", "ts", "wmv", "srt", "ass", "ssa", "sub", "idx"}
-_FIRST_NUM = re.compile(r"(?:^|[\s._-])\d{1,3}(?:[\s._-]|$)")
+# Standalone 1-3 digit numbers (4-digit years are deliberately excluded).
+_NUM_RE = re.compile(r"(?<![\w])\d{1,3}(?![\w])")
+_YEAR_IN_NAME = re.compile(r"(?<![\w])(?:19|20)\d{2}(?![\w])")
+_EPS_RE = re.compile(r"(?i)(?:^|[\s._-])s(\d{1,3})e(\d{1,3})(?:[\s._-]|$)")
 
 
 def eprint(*a):
@@ -45,11 +47,16 @@ def crawl_media(dirp):
     return found
 
 
-def count_mask(dirp):
-    """Media-mask file count (same mask mnamer crawls with)."""
+def count_left(dirp, ignore_patterns=()):
+    """Media-mask files mnamer would still process (ignored paths excluded)."""
     n = 0
-    for _root, _dirs, files in os.walk(dirp):
-        n += sum(1 for f in files if f.rsplit(".", 1)[-1].lower() in MASK)
+    for root, _dirs, files in os.walk(dirp):
+        for f in files:
+            if f.rsplit(".", 1)[-1].lower() not in MASK:
+                continue
+            if is_ignored(os.path.join(root, f), ignore_patterns):
+                continue
+            n += 1
     return n
 
 
@@ -86,23 +93,12 @@ def lib_rel(path, roots):
     return path
 
 
-def _first_num_prefix(stem):
-    """Stem prefix before its first standalone number, or None."""
-    m = _FIRST_NUM.search(stem)
-    if not m or not stem[: m.start()].strip(" ._-"):
-        return None
-    return stem[: m.start()].rstrip(" ._-")
-
-
-def parse_mnamer_output(text, require_source_exists=True):
+def parse_mnamer_output(text):
     """Parse `--test --batch --verbose --no-style` output into records.
 
     F4: a `moving to` line following `no matches found` or `network error`
     inside one record is a guess (no_guess=false), not a provider match —
     record the destination but keep status = "unmatched".
-
-    require_source_exists=False is for parsing a REAL move run, where the
-    source paths printed by mnamer are already gone by the time we parse.
     """
     records = []
     cur = None
@@ -123,11 +119,7 @@ def parse_mnamer_output(text, require_source_exists=True):
             continue
         if cur is None:
             continue
-        if (
-            cur["source"] is None
-            and line.startswith("/")
-            and (not require_source_exists or os.path.exists(line))
-        ):
+        if cur["source"] is None and line.startswith("/") and os.path.exists(line):
             cur["source"] = line
             continue
         m = re.match(r"^moving to (.+)$", line)
@@ -173,13 +165,19 @@ def run_mnamer_test(mnamer, config, target, verbose=True, extra=None):
     if extra:
         argv += extra
     argv += target if isinstance(target, list) else [target]
-    proc = subprocess.run(
-        argv,
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        timeout=900,
-    )
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=900,
+        )
+    except subprocess.TimeoutExpired:
+        eprint(f"  mnamer timed out after 900s: {target}")
+        return None
     if proc.returncode != 0 and not proc.stdout.strip():
         eprint(f"  mnamer exited {proc.returncode}: {proc.stderr.strip()[:300]}")
     return proc.stdout
@@ -189,7 +187,7 @@ def mnamer_crashed(text):
     return "CRASH REPORT BEGIN" in text
 
 
-def _crash_record(path):
+def _crash_record(path, reason="mnamer crashed parsing this file"):
     return {
         "basename": os.path.basename(path),
         "size": None,
@@ -197,18 +195,86 @@ def _crash_record(path):
         "media": "",
         "status": "unmatched",
         "destination": None,
-        "reason": "mnamer crashed parsing this file",
+        "reason": reason,
         "crashed": True,
     }
 
 
+def reuse_existing_series_dirs(records, config):
+    """Point mnamer episode destinations at an existing show folder.
+
+    mnamer title-cases and strips punctuation, so a second import can land
+    in a parallel folder ("Spongebob" next to "SpongeBob"). doer already
+    reuses the existing folder; do it here too, before the overview.
+    """
+    _movie_root, episode_root = library_roots(config)
+    if not episode_root:
+        return
+    root = episode_root.rstrip("/")
+    for r in records:
+        dst = r.get("destination")
+        if r["status"] != "matched" or r.get("media") != "Episode" or not dst:
+            continue
+        if not dst.startswith(root + "/"):
+            continue
+        head, sep, tail = dst[len(root) + 1 :].partition("/")
+        existing = media_doer.existing_series_dir(root, head)
+        if sep and existing != head:
+            r["destination"] = os.path.join(root, existing, tail)
+
+
+def _episode_key(name):
+    m = _EPS_RE.search(os.path.basename(name))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def _demote_duplicate_episodes(records):
+    """Flag batch duplicates and episodes already present in the library."""
+    seen = {}
+    for r in records:
+        if r["status"] != "matched" or r.get("media") != "Episode" or not r.get("destination"):
+            continue
+        # A late subtitle is not a duplicate of its video: the video check
+        # below would reject it just because the episode is already there.
+        if os.path.splitext(r["destination"])[1].lstrip(".").lower() not in media_doer.VIDEO_MASK:
+            continue
+        key = _episode_key(r["destination"])
+        if key is None:
+            continue
+        season_dir = os.path.dirname(r["destination"])
+        batch_key = (season_dir, key)
+        if batch_key in seen:
+            r["status"] = "collision"
+            r["reason"] = f"duplicate episode S{key[0]:02d}E{key[1]:02d} in this batch"
+            continue
+        seen[batch_key] = r
+        try:
+            entries = os.listdir(season_dir)
+        except OSError:
+            entries = []
+        hit = next(
+            (
+                e
+                for e in entries
+                if _episode_key(e) == key
+                and os.path.splitext(e)[1].lstrip(".").lower() in media_doer.VIDEO_MASK
+            ),
+            None,
+        )
+        if hit:
+            r["status"] = "collision"
+            r["reason"] = f"S{key[0]:02d}E{key[1]:02d} already in the library ({hit})"
+
+
 def scan_lane(mnamer, lane_dir, config):
     """Scan lane_dir with mnamer --test. Returns list of rows, or None on format drift."""
-    if count_mask(lane_dir) == 0:
+    if count_left(lane_dir, lane_ignore(config)) == 0:
         print("no media files in lane")
         return []
 
     scan_out = run_mnamer_test(mnamer, config, lane_dir)
+    if scan_out is None:
+        return None
     crashed_scan = mnamer_crashed(scan_out)
     safe_recs, _total = parse_mnamer_output(scan_out)
     fill_sources(safe_recs, lane_dir)
@@ -219,6 +285,10 @@ def scan_lane(mnamer, lane_dir, config):
 
     if crashed_scan:
         eprint("   note: mnamer crashed on this lane — rescanning file by file")
+        # A record cut off by the crash has a source but no verdict. Drop it
+        # so its file is rescanned below instead of vanishing from every
+        # overview bucket.
+        safe_recs = [r for r in safe_recs if r["status"] is not None]
         seen = {
             os.path.realpath(r["source"])
             for r in safe_recs
@@ -235,15 +305,41 @@ def scan_lane(mnamer, lane_dir, config):
         crashed_count = 0
         for p in residue:
             out1 = run_mnamer_test(mnamer, config, p)
-            recs1, _t1 = parse_mnamer_output(out1)
-            if recs1:
+            recs1, _t1 = parse_mnamer_output(out1 or "")
+            if out1 is not None and not mnamer_crashed(out1) and recs1:
                 fill_sources(recs1, lane_dir)
                 safe_recs += recs1
             else:
-                safe_recs.append(_crash_record(p))
+                reason = (
+                    "mnamer timed out on this file"
+                    if out1 is None
+                    else "mnamer crashed parsing this file"
+                )
+                safe_recs.append(_crash_record(p, reason))
                 crashed_count += 1
         if crashed_count:
-            eprint(f"   note: mnamer crashed parsing {crashed_count} file(s)")
+            eprint(f"   note: mnamer could not parse {crashed_count} file(s)")
+
+    # Defensive: a record without a verdict must never disappear from the
+    # overview (mnamer can print a file block and then die).
+    for r in safe_recs:
+        if r["status"] is None:
+            r["status"] = "unmatched"
+            r["reason"] = r["reason"] or "no verdict from mnamer"
+
+    # Subtitle rows that belong to a video move as its sidecars. Keeping
+    # them as rows makes the subtitle compete with its own video (duplicate
+    # episode demotion, double move plan -> false "target exists").
+    owned = {
+        sc
+        for r in safe_recs
+        if r.get("source")
+        and os.path.splitext(r["source"])[1].lstrip(".").lower() in media_doer.VIDEO_MASK
+        for sc in media_doer.find_sidecars(r["source"])
+    }
+    safe_recs = [r for r in safe_recs if r.get("source") not in owned]
+
+    reuse_existing_series_dirs(safe_recs, config)
 
     # mnamer numbers a multi-episode file by its FIRST episode (S01E01E02
     # imports as E01), silently losing episodes. Demote them before the
@@ -256,6 +352,8 @@ def scan_lane(mnamer, lane_dir, config):
         ):
             r["status"] = "unmatched"
             r["reason"] = "multi-episode file — manual handling"
+
+    _demote_duplicate_episodes(safe_recs)
 
     # Duplicate destinations in this batch: first stays matched, rest become collision.
     seen_dests = set()
@@ -277,16 +375,19 @@ _ROW_SEL_RE = re.compile(r"^(-?)(\d+(?:-\d+)?)(?:\s*,\s*\d+(?:-\d+)?)*$")
 def parse_selection(ans, n):
     """Parse confirm prompt answer for n confirmed rows.
 
-    Returns ("all", None) | ("indices", set[int]) | ("decline", None) | ("error", str).
+    Returns ("all", None) | ("indices", set[int]) | ("skip", None) |
+    ("decline", None) | ("error", str).
     """
     if ans is None or ans in ("", "n"):
         return ("decline", None)
     if ans in ("y", "c"):
         return ("all", None)
+    if ans == "s":
+        return ("skip", None)
     s = ans.strip()
     m = _ROW_SEL_RE.match(s)
     if not m:
-        return ("error", "invalid selection — use y, c, N, or row numbers like 1,2-4 or -3")
+        return ("error", "invalid selection — use y, c, s, N, or row numbers like 1,2-4 or -3")
     exclude = m.group(1) == "-"
     body = s[1:] if exclude else s
     picked = set()
@@ -359,8 +460,8 @@ def show_overview(rows, config, ui, no_prompt):
     if confirmed:
         while True:
             ans = box.ask(
-                f"import these {len(confirmed)} confirmed files? [y / c / N / <rows>]",
-                short=f"import {len(confirmed)} confirmed? [y/c/N/rows]",
+                f"import these {len(confirmed)} confirmed files? [y / c / s / N / <rows>]",
+                short=f"import {len(confirmed)} confirmed? [y/c/s/N/rows]",
             )
             kind, val = parse_selection(ans, len(confirmed))
             if kind == "error":
@@ -372,107 +473,32 @@ def show_overview(rows, config, ui, no_prompt):
     return confirmed, unmatched, None
 
 
-def move_confirmed(mnamer, config, confirmed, lane_dir, ui):
-    """Run mnamer on explicit confirmed sources with real-move safety checks."""
-    sources = [r["source"] for r in confirmed]
-    preview_by_src = {r["source"]: r.get("destination") for r in confirmed}
-    pre_sizes = {}
-    for src in sources:
-        if os.path.exists(src):
-            pre_sizes[src] = os.path.getsize(src)
+def move_confirmed(confirmed, lane_dir, ui, ignore_patterns=()):
+    """Move confirmed rows to the destinations shown in the overview.
 
-    # mnamer only moves language-suffixed subtitles; plain sidecars are
-    # skipped while the video moves. Track them so they can follow the video.
-    sidecar_plans = []
+    mnamer is only used to find matches: re-running it for the move could
+    pick a different match than the one the user confirmed. The move goes
+    through media_doer.execute_moves, the same path doer uses.
+    """
+    groups = []
+    failed = 0
     for r in confirmed:
         src = r["source"]
+        dst = r.get("destination")
+        if not dst:
+            failed += 1
+            print(ui.red(ui.clean(f"  {ui.g['fail']} not moved: {r['basename']} (no destination)")))
+            continue
+        group = [(src, dst)]
         if os.path.splitext(src)[1].lstrip(".").lower() in media_doer.VIDEO_MASK:
             for sc in media_doer.find_sidecars(src):
-                sidecar_plans.append((src, sc))
+                group.append((sc, media_doer.sidecar_destination(src, dst, sc)))
+        groups.append(group)
 
-    prev_sigint = signal.getsignal(signal.SIGINT)
-    try:
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        proc = subprocess.run(
-            [mnamer, "--config-path", config, "--no-style", *sources],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-        )
-    finally:
-        signal.signal(signal.SIGINT, prev_sigint)
+    moved, moved_sidecars, move_failed = media_doer.execute_moves(groups, ui)
+    failed += move_failed
 
-    if proc.returncode != 0 and proc.stderr.strip():
-        eprint(f"   mnamer exited {proc.returncode}: {proc.stderr.strip()[:300]}")
-
-    # The real run can pick a different provider match than the preview.
-    # Use the destination mnamer printed for this run when available.
-    actual = {}
-    try:
-        recs, _ = parse_mnamer_output(proc.stdout, require_source_exists=False)
-        # Key by full source path: two files with the same basename in
-        # different subfolders must not steal each other's destination.
-        actual = {
-            r["source"]: r["destination"]
-            for r in recs
-            if r.get("source") and r.get("destination")
-        }
-    except Exception:
-        actual = {}
-
-    moved = 0
-    failed = 0
-    moved_sources = set()
-    for r in confirmed:
-        src = r["source"]
-        preview = preview_by_src.get(src)
-        dst = actual.get(src) or preview
-        base = r["basename"]
-        if os.path.exists(src):
-            failed += 1
-            print(ui.red(f"  {ui.g['fail']} not moved: {base} (source still present)"))
-        elif dst and os.path.exists(dst):
-            if src in pre_sizes and os.path.getsize(dst) != pre_sizes[src]:
-                failed += 1
-                print(ui.red(f"  {ui.g['fail']} not moved: {base} (size mismatch)"))
-            else:
-                moved += 1
-                moved_sources.add(src)
-        else:
-            # Source is gone and no destination exists: mnamer may have
-            # deleted it or moved it somewhere unparseable. That is a
-            # failure, never a successful import.
-            failed += 1
-            print(
-                ui.red(
-                    ui.clean(f"  {ui.g['fail']} not moved: {base} (source gone, no destination found)")
-                )
-            )
-
-    moved_sidecars = 0
-    for video_src, sc in sidecar_plans:
-        if video_src not in moved_sources or not os.path.exists(sc):
-            continue
-        video_dst = actual.get(video_src) or preview_by_src.get(video_src)
-        if not video_dst or not os.path.exists(video_dst):
-            continue
-        sc_dst = media_doer.sidecar_destination(video_src, video_dst, sc)
-        if os.path.exists(sc_dst):
-            failed += 1
-            print(
-                ui.red(
-                    ui.clean(f"  {ui.g['fail']} sidecar not moved: {sc_dst} already exists")
-                )
-            )
-            continue
-        try:
-            media_doer.move_file(sc, sc_dst)
-            moved_sidecars += 1
-        except OSError as exc:
-            failed += 1
-            print(ui.red(ui.clean(f"  {ui.g['fail']} sidecar not moved: {sc}: {exc}")))
-
-    left = count_mask(lane_dir)
+    left = count_left(lane_dir, ignore_patterns)
     sc_part = f" (+{moved_sidecars} sidecar(s))" if moved_sidecars else ""
     print(
         ui.green(f"  {ui.g['ok']} imported: {moved}{sc_part}")
@@ -481,19 +507,68 @@ def move_confirmed(mnamer, config, confirmed, lane_dir, ui):
     return moved, failed
 
 
+def _number_layout(stem):
+    """(matches, template) for the standalone numbers in a tag-stripped stem."""
+    matches = list(_NUM_RE.finditer(stem))
+    parts = []
+    prev = 0
+    for m in matches:
+        parts.append(stem[prev : m.start()])
+        parts.append("#")
+        prev = m.end()
+    parts.append(stem[prev:])
+    return matches, "".join(parts)
+
+
+def _pick_episode_slot(layouts):
+    """Index of the number slot that is the episode, or None if ambiguous.
+
+    layouts: [(matches, template)] for files sharing one template. One
+    number means no choice. With several, prefer the only slot whose value
+    differs between siblings (Die.3.Fragezeichen.05 -> the 05); no
+    variation falls back to the last slot, several varying slots is
+    ambiguous.
+    """
+    nslots = len(layouts[0][0])
+    if nslots == 0:
+        return None
+    if nslots == 1:
+        return 0
+    values = [[m.group(0) for m in matches] for matches, _template in layouts]
+    varying = [i for i in range(nslots) if len({v[i] for v in values}) > 1]
+    if len(varying) == 1:
+        return varying[0]
+    if varying:
+        return None
+    return nslots - 1
+
+
 def split_pickable(rows):
     """Split unmatched/crashed rows into (groups, manual).
 
     groups: list of {"key": str, "name": str, "files": [path, ...]}
     manual: list of (path, reason)
-    Sidecar subtitles sharing a stem with a pickable video are skipped
-    silently because media_doer moves them alongside their video.
+    Sidecar subtitles of a pickable video are skipped silently because
+    media_doer moves them alongside their video.
     """
     groups = []
     by_key = {}
     manual = []
     non_videos = []
-    pickable_stems = set()
+    pickable_videos = []
+    wants = []  # src in row order; resolved below
+    resolved = {}  # src -> (prefix, reason)
+    candidates = []  # (src, stem, matches, template)
+
+    def add_group(prefix, src):
+        pickable_videos.append(src)
+        key = re.sub(r"[\s._-]+", " ", prefix).strip().lower()
+        if key not in by_key:
+            grp = {"key": key, "name": prefix, "files": []}
+            by_key[key] = grp
+            groups.append(grp)
+        by_key[key]["files"].append(src)
+
     for r in rows:
         src = r["source"]
         ext = os.path.splitext(src)[1].lstrip(".").lower()
@@ -503,39 +578,104 @@ def split_pickable(rows):
         if media_doer.is_multi_episode(src):
             manual.append((src, "multi-episode file — manual handling"))
             continue
-        stem = os.path.splitext(os.path.basename(src))[0]
+        if r.get("media") == "Movie" and _YEAR_IN_NAME.search(os.path.basename(src)):
+            manual.append((src, "movie with a year in the name — manual handling"))
+            continue
         se = media_doer.parse_sxxexx(src)
         if se:
-            prefix = stem[: se[2]].rstrip(" ._-") or None
-            why = None
-        else:
-            num, reason = media_doer.parse_own_number(src)
-            prefix = _first_num_prefix(stem) if num is not None else None
-            why = reason
-        if not prefix:
-            manual.append((src, why or "no series prefix — manual handling"))
+            stem = os.path.splitext(os.path.basename(src))[0]
+            prefix = stem[: se[2]].rstrip(" ._-")
+            resolved[src] = (
+                prefix,
+                None if prefix else "no series prefix — manual handling",
+            )
+            wants.append(src)
             continue
-        pickable_stems.add(os.path.splitext(src)[0])
-        key = re.sub(r"[\s._-]+", " ", prefix).strip().lower()
-        if key not in by_key:
-            grp = {"key": key, "name": prefix, "files": []}
-            by_key[key] = grp
-            groups.append(grp)
-        by_key[key]["files"].append(src)
+        num, reason = media_doer.parse_own_number(src)
+        if num is None:
+            manual.append((src, reason))
+            continue
+        stem = os.path.splitext(os.path.basename(src))[0]
+        # episode_stem drops tags after an episode number but masks them
+        # otherwise, so "The.English.05" groups as "The.English", not "The".
+        # The prefix is cut from the original stem at the match position.
+        matches, template = _number_layout(media_doer.episode_stem(stem))
+        if not matches:
+            manual.append((src, reason))
+            continue
+        candidates.append((src, stem, matches, template))
+        wants.append(src)
+
+    by_template = {}
+    for cand in candidates:
+        by_template.setdefault(cand[3], []).append(cand)
+    for layout in by_template.values():
+        slot = _pick_episode_slot([(c[2], c[3]) for c in layout])
+        for src, stem, matches, _template in layout:
+            if slot is None:
+                resolved[src] = (None, "ambiguous numbering in the file name")
+                continue
+            prefix = stem[: matches[slot].start()].rstrip(" ._-")
+            resolved[src] = (
+                prefix,
+                None if prefix else "no series prefix — manual handling",
+            )
+
+    for src in wants:
+        prefix, reason = resolved[src]
+        if prefix:
+            add_group(prefix, src)
+        else:
+            manual.append((src, reason))
+
+    sidecars_of_pickable = {
+        sc for video in pickable_videos for sc in media_doer.find_sidecars(video)
+    }
     for src in non_videos:
-        if os.path.splitext(src)[0] in pickable_stems:
+        if src in sidecars_of_pickable:
             continue
         manual.append((src, "non-video / subtitle — manual handling"))
     return groups, manual
+
+
+def _picks_path():
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "state"
+    )
+    return os.path.join(base, "mnamer-tools", "picks.json")
+
+
+def load_picks():
+    """series key -> remembered TVMaze id (tolerant of a missing file)."""
+    try:
+        with open(_picks_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return {str(k): int(v) for k, v in data.items()}
+    except Exception:
+        return {}
+
+
+def save_picks(picks):
+    path = _picks_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(picks, fh, indent=2, sort_keys=True)
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 def picker(groups, dest_root, episode_format, replace_after, ui):
     """Interactive 3-suggestion TVMaze picker per leftover series group."""
     worst_rc = 0
     total = len(groups)
+    picks = load_picks()
     for idx, grp in enumerate(groups, 1):
         name = grp["name"]
         files = grp["files"]
+        remembered = picks.get(grp["key"])
         card = Box(ui, f'PICK {idx}/{total} · series "{name}" · {len(files)} files')
         for f in files[:10]:
             card.plain(os.path.basename(f))
@@ -555,23 +695,30 @@ def picker(groups, dest_root, episode_format, replace_after, ui):
                     card.plain(f"{i}) {s['name']}{yr} [{s['id']}]")
             else:
                 card.plain("no TVMaze suggestions", ui.dim)
+        if remembered:
+            card.plain(f"remembered pick: {remembered} (Enter uses it)", ui.dim)
 
         card.flush()
         show_id = None
         quit_all = False
+        enter = "remembered" if remembered else "leave"
+        leave = " / n" if remembered else ""
         while True:
             if sugg:
                 ans = card.ask(
-                    f'pick for "{name}" [1-{len(sugg)} / i / Enter=leave / q]',
-                    short="pick [1-3/i/Enter/q]",
+                    f'pick for "{name}" [1-{len(sugg)} / i{leave} / Enter={enter} / q]',
+                    short=f"pick [1-3/i{leave}/Enter/{enter[0]}/q]",
                 )
             else:
                 ans = card.ask(
-                    f'id for "{name}" [i / Enter=leave / q]',
-                    short="id [i/Enter/q]",
+                    f'id for "{name}" [i{leave} / Enter={enter} / q]',
+                    short=f"id [i{leave}/Enter/{enter[0]}/q]",
                 )
 
-            if ans is None or ans == "":
+            if ans is None or ans == "n":
+                break
+            if ans == "":
+                show_id = remembered
                 break
             if ans == "q":
                 quit_all = True
@@ -581,7 +728,7 @@ def picker(groups, dest_root, episode_format, replace_after, ui):
                 if typed is None or typed == "":
                     break
                 if typed.isdigit():
-                    show_id = typed
+                    show_id = int(typed)
                     break
                 print(ui.amber("not a valid pick — again, or Enter to leave"))
                 continue
@@ -600,6 +747,13 @@ def picker(groups, dest_root, episode_format, replace_after, ui):
         )
         if rc == 1:
             worst_rc = 1
+        # Only remember a pick that actually moved at least one file: a
+        # declined or failed run must not become the Enter default next
+        # time, while a partly imported series (some seasons answered n)
+        # still keeps its pick.
+        if rc == 0 and not all(os.path.exists(f) for f in files):
+            picks[grp["key"]] = int(show_id)
+            save_picks(picks)
 
     return worst_rc
 
@@ -645,13 +799,17 @@ def main(argv=None):
     if args.no_prompt:
         return 0
 
+    ignore = lane_ignore(args.config)
     failed = 0
     if confirmed:
         kind, val = sel
         if kind == "decline":
             print(ui.dim(ui.clean("declined — nothing was changed")))
             return 3
-        if kind == "all":
+        if kind == "skip":
+            print(ui.dim(ui.clean("skipped the confirmed import")))
+            selected = []
+        elif kind == "all":
             selected = confirmed
         else:
             selected = []
@@ -663,9 +821,7 @@ def main(argv=None):
                     r["reason"] = "not selected at confirm"
                     unmatched.append(r)
         if selected:
-            _moved, failed = move_confirmed(
-                args.mnamer, args.config, selected, args.lane_dir, ui
-            )
+            _moved, failed = move_confirmed(selected, args.lane_dir, ui, ignore)
 
     picker_rc = 0
     if unmatched:
@@ -682,7 +838,7 @@ def main(argv=None):
             print(ui.dim("left for manual handling:"))
             for path, reason in manual:
                 print(ui.dim(ui.clean(f"  {os.path.basename(path)} ({reason})")))
-        print(ui.dim(ui.clean(f"left in lane: {count_mask(args.lane_dir)}")))
+        print(ui.dim(ui.clean(f"left in lane: {count_left(args.lane_dir, ignore)}")))
 
     if failed or picker_rc == 1:
         return 1

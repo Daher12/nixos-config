@@ -414,7 +414,11 @@ in
         message = "features.mnamer: paths.downloads must not contain a 'kinder' segment — the main config excludes /kinder/ paths, so a lane under one would scan nothing.";
       }
       {
-        assertion = !lib.hasPrefix "${downloads}/" movies && !lib.hasPrefix "${downloads}/" shows;
+        assertion =
+          !lib.hasPrefix "${downloads}/" movies
+          && !lib.hasPrefix "${downloads}/" shows
+          && !lib.hasPrefix "${downloads}/" kinderMovies
+          && !lib.hasPrefix "${downloads}/" kinderShows;
         message = "features.mnamer: destinations must not live inside the downloads lane — the import would move files into their own source tree.";
       }
     ];

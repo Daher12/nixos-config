@@ -10,6 +10,7 @@
 # Files with an explicit SxxExx / 1x02 name are placed directly from the file name (no season prompt).
 
 import argparse
+import contextlib
 import errno
 import json
 import os
@@ -17,6 +18,7 @@ import re
 import shutil
 import signal
 import sys
+import tempfile
 
 import media_provider
 from mnamer_ui import Box, UI
@@ -45,14 +47,18 @@ _RELEASE_TAG_RE = re.compile(
     r"web(?:[-._ ]?(?:dl|rip))?|hdtv|bluray|blu-ray|bdrip|brrip|dvdrip|dvd[59]?|remux|uhd|"
     r"4k|2160p|1080[pi]|720p|576p|480p|"
     r"x264|x265|h\.?264|h\.?265|hevc|avc|xvid|divx|av1|"
-    r"dts(?:[-._ ]?(?:hd|ma|x))?|aac|ac3|eac3|truehd|atmos|flac|"
-    r"(?:dd|ddp)[+]?[57][._][01]|[57][._]1|"
+    r"dts(?:[-._ ]?(?:hd|ma|x))*|(?:aac|e?ac3|ddp?\+?)[._ -]?[1-7][._][01]|"
+    r"aac|ac3|eac3|truehd|atmos|flac|"
+    r"(?:dd|ddp)[+]?[57][._][01]|[57][._]1|2[._]0|"
     r"10bit|8bit|hdr(?:10)?|"
     r"proper|repack|extended|uncut|unrated|remastered|directors?[._ ]?cut"
-    r")(?:[\s._-]|$)"
+    r")(?=[\s._-]|$)"
 )
 _MULTI_EP_RE = re.compile(
-    r"(?i)(?:^|[\s._-])s\d{1,3}e\d{1,3}(?:[._ -]?e\d{1,3}|-\d{2,3})(?:[\s._-]|$)"
+    r"(?i)(?:^|[\s._-])(?:"
+    r"s\d{1,3}e\d{1,3}(?:[._ -]?e\d{1,3}|[._ -]?s\d{1,3}e\d{1,3}|-\d{2,3})"
+    r"|\d{1,2}x\d{2,3}(?:[._ -]?x\d{2,3}|[._ -]?\d{1,2}x\d{2,3}|-\d{2,3})"
+    r")(?:[\s._-]|$)"
 )
 _SIDECAR_PART_RE = re.compile(r"(?:[a-z]{2,3}(?:[-_][a-z]{2,4})?|forced|sdh)", re.IGNORECASE)
 # mnamer 2.7.2 utils.str_sanitize (MIT) removes these from generated names;
@@ -139,12 +145,35 @@ def sidecar_destination(video_src, video_dst, sidecar_src):
     return os.path.splitext(video_dst)[0] + suffix
 
 
+def mask_release_tags(stem):
+    """Blank release/quality tags out (same length) so their numbers are not read as episodes.
+
+    Masking instead of truncating keeps numbers that follow a language word
+    which is really part of the title ("The.English.05" -> 05).
+    """
+    return _RELEASE_TAG_RE.sub(lambda m: " " * len(m.group(0)), stem)
+
+
+_STANDALONE_NUM_RE = re.compile(r"(?<!\w)\d{1,3}(?!\w)")
+
+
+def episode_stem(stem):
+    """Stem with release tags removed without losing the episode number.
+
+    A standalone number before the first tag is the episode number, so the
+    old truncation applies ("Show.05.German.AAC.2.0" -> "Show.05"). With no
+    number before the tag, mask instead, so a language word that is part of
+    the title keeps its number ("The.English.05" -> 05).
+    """
+    tag = _RELEASE_TAG_RE.search(stem)
+    if tag and _STANDALONE_NUM_RE.search(stem[: tag.start()]):
+        return stem[: tag.start()]
+    return mask_release_tags(stem)
+
+
 def parse_own_number(path):
     """Return (number, skip_reason) for a video file's basename."""
-    stem = os.path.splitext(os.path.basename(path))[0]
-    tag = _RELEASE_TAG_RE.search(stem)
-    if tag:
-        stem = stem[: tag.start()]
+    stem = episode_stem(os.path.splitext(os.path.basename(path))[0])
     if _DATE_RE.search(stem):
         return None, "date-like name — skipped"
     m = _OWN_NUM_RE.search(stem)
@@ -176,7 +205,7 @@ def _fold_name(text):
     return re.sub(r"[\W_]+", "", text.casefold())
 
 
-def _existing_series_dir(dest_root, series):
+def existing_series_dir(dest_root, series):
     """Reuse an existing show folder that differs only in case/punctuation.
 
     mnamer title-cases provider names ("SpongeBob" -> "Spongebob") and strips
@@ -222,12 +251,18 @@ def format_destination(dest_root, episode_format, series, season, episode, title
     rel = _apply_replace_after(rel, replace_after)
     parts = [p for p in _sanitize_relpath(rel).split("/") if p]
     if parts and episode_format.startswith("{series}"):
-        parts[0] = _existing_series_dir(dest_root, parts[0])
+        parts[0] = existing_series_dir(dest_root, parts[0])
     return os.path.join(dest_root, *parts)
 
 
 def move_file(src, dst):
-    """Move src -> dst safely. Uses os.replace; on EXDEV copies + fsync + size verify + unlink."""
+    """Move src -> dst safely.
+
+    Same filesystem: atomic os.replace. Cross-device: copy into a ".part"
+    file next to dst, fsync + size-verify, then atomically replace it into
+    place before unlinking src. A failed copy leaves neither a partial
+    destination nor a deleted source.
+    """
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     src_size = os.path.getsize(src)
     try:
@@ -236,22 +271,119 @@ def move_file(src, dst):
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
+    fd, part = tempfile.mkstemp(dir=os.path.dirname(dst), suffix=".part")
     try:
-        with open(src, "rb") as fin, open(dst, "wb") as fout:
+        with open(src, "rb") as fin, os.fdopen(fd, "wb") as fout:
             shutil.copyfileobj(fin, fout, length=1024 * 1024)
             fout.flush()
             os.fsync(fout.fileno())
-        dst_size = os.path.getsize(dst)
-        if dst_size != src_size:
-            raise OSError(f"size mismatch after copy ({dst_size} != {src_size})")
-        os.unlink(src)
-    except Exception:
+        copied = os.path.getsize(part)
+        if copied != src_size:
+            raise OSError(f"size mismatch after copy ({copied} != {src_size})")
+        shutil.copystat(src, part)
+        os.replace(part, dst)
+    except BaseException:
         try:
-            if os.path.exists(dst):
-                os.unlink(dst)
+            os.unlink(part)
         except OSError:
             pass
         raise
+    os.unlink(src)
+
+
+def _existing_episode(dst):
+    """An existing library video with the same SxxExx as dst, if any."""
+    se = parse_sxxexx(dst)
+    if se is None:
+        return None
+    key = (se[0], se[1])
+    directory = os.path.dirname(dst)
+    try:
+        entries = sorted(os.listdir(directory))
+    except OSError:
+        return None
+    for entry in entries:
+        full = os.path.join(directory, entry)
+        if entry == os.path.basename(dst) or not os.path.isfile(full):
+            continue
+        if os.path.splitext(entry)[1].lstrip(".").lower() not in VIDEO_MASK:
+            continue
+        other = parse_sxxexx(entry)
+        if other and (other[0], other[1]) == key:
+            return full
+    return None
+
+
+def execute_moves(groups, ui):
+    """Move pre-planned groups: [(src, dst), ...] with the video first.
+
+    A group is skipped whole when a destination is taken or the library
+    already has that SxxExx under another name/extension. SIGINT/SIGHUP are
+    recorded while a group is moving and acted on between groups, so an
+    interrupt cannot leave a half-applied group or ".part" file but still
+    stops the batch before the next one.
+    Returns (moved_videos, moved_sidecars, failed).
+    """
+    moved_videos = moved_sidecars = failed = 0
+    claimed = set()
+    caught = []
+    prev = {
+        sig: signal.signal(sig, lambda signum, _frame: caught.append(signum))
+        for sig in (signal.SIGINT, signal.SIGHUP)
+    }
+    try:
+        for group in groups:
+            if caught:
+                break
+            taken = [d for _, d in group if os.path.lexists(d) or d in claimed]
+            if taken:
+                with contextlib.suppress(OSError):
+                    print(ui.red(ui.clean(f"  {ui.g['fail']} target exists: {taken[0]}")))
+                failed += 1
+                continue
+            first_dst = group[0][1]
+            if os.path.splitext(first_dst)[1].lstrip(".").lower() in VIDEO_MASK:
+                existing = _existing_episode(first_dst)
+                if existing:
+                    with contextlib.suppress(OSError):
+                        print(
+                            ui.red(
+                                ui.clean(
+                                    f"  {ui.g['fail']} episode already in library: {existing}"
+                                )
+                            )
+                        )
+                    failed += 1
+                    continue
+            claimed.update(d for _, d in group)
+            for i, (src, dst) in enumerate(group):
+                try:
+                    move_file(src, dst)
+                    if i == 0:
+                        moved_videos += 1
+                    else:
+                        moved_sidecars += 1
+                    with contextlib.suppress(OSError):
+                        print(
+                            ui.green(
+                                ui.clean(f"  {ui.g['ok']} {os.path.basename(src)} → {dst}")
+                            )
+                        )
+                except OSError as exc:
+                    failed += 1
+                    with contextlib.suppress(OSError):
+                        print(
+                            ui.red(
+                                ui.clean(f"  {ui.g['fail']} {os.path.basename(src)}: {exc}")
+                            )
+                        )
+                    break
+    finally:
+        for sig, handler in prev.items():
+            signal.signal(sig, handler)
+    if caught:
+        raise KeyboardInterrupt
+    return moved_videos, moved_sidecars, failed
 
 
 def _parse_season_answer(ans, default_count):
@@ -448,43 +580,19 @@ def run_doer(
         print(ui.dim(ui.clean("declined — nothing was changed")))
         return 3
 
-    # Build full move plan (videos + same-stem sidecars) and pre-check collisions.
-    moves = []  # (src, dst, is_sidecar)
-    seen_dsts = set()
+    # One group per video: the video plus its same-stem sidecars.
+    groups = []
     for vpath, s_num, e_num, title in assignments:
         _stem, ext = os.path.splitext(vpath)
         dst = format_destination(
             dest_root, episode_format, show["name"], s_num, e_num, title, ext, replace_after
         )
-        moves.append((vpath, dst, False))
+        group = [(vpath, dst)]
         for sc in find_sidecars(vpath):
-            moves.append((sc, sidecar_destination(vpath, dst, sc), True))
+            group.append((sc, sidecar_destination(vpath, dst, sc)))
+        groups.append(group)
 
-    for _src, dst, _is_sc in moves:
-        if os.path.exists(dst) or dst in seen_dsts:
-            print(ui.red(ui.clean(f"target already exists: {dst} — nothing moved")))
-            return 1
-        seen_dsts.add(dst)
-
-    moved_videos = 0
-    moved_sidecars = 0
-    failed = 0
-    prev_sigint = signal.getsignal(signal.SIGINT)
-    try:
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        for src, dst, is_sc in moves:
-            try:
-                move_file(src, dst)
-                if is_sc:
-                    moved_sidecars += 1
-                else:
-                    moved_videos += 1
-                print(ui.green(ui.clean(f"  {ui.g['ok']} {os.path.basename(src)} → {dst}")))
-            except OSError as exc:
-                failed += 1
-                print(ui.red(ui.clean(f"  {ui.g['fail']} {os.path.basename(src)}: {exc}")))
-    finally:
-        signal.signal(signal.SIGINT, prev_sigint)
+    moved_videos, moved_sidecars, failed = execute_moves(groups, ui)
 
     sc_part = f" (+{moved_sidecars} sidecar(s))" if moved_sidecars else ""
     skip_summary = ", ".join(f"{os.path.basename(p)} ({r})" for p, r in skipped)
