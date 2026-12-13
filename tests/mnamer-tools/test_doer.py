@@ -61,7 +61,8 @@ class TestDoer(unittest.TestCase):
 
     def test_r2_custom_count_and_r11_missing_title(self):
         files = [_touch(os.path.join(self.src, f"Yakari {i:02d}.avi")) for i in range(1, 31)]
-        rc, _out = self._run("74191", files, ["26", "y", "y"])
+        # "26" is a typed count: the season is asked about again (one "n").
+        rc, _out = self._run("74191", files, ["26", "n", "y", "y"])
         self.assertEqual(rc, 0)
         self.assertTrue(
             os.path.exists(os.path.join(self.dest, "Yakari/Season 01/Yakari - S01E01 - Title 1x01.avi"))
@@ -84,7 +85,7 @@ class TestDoer(unittest.TestCase):
 
     def test_r4_count_colon_start(self):
         files = [_touch(os.path.join(self.src, f"Yakari {i:02d}.avi")) for i in range(1, 14)]
-        rc, out = self._run("74191", files, ["n", "9:5", "n", "n", "n", "y"])
+        rc, out = self._run("74191", files, ["n", "9:5", "n", "n", "n", "n", "y"])
         self.assertEqual(rc, 0)
         self.assertTrue(
             os.path.exists(os.path.join(self.dest, "Yakari/Season 02/Yakari - S02E05 - Title 2x05.avi"))
@@ -104,8 +105,10 @@ class TestDoer(unittest.TestCase):
         files = [_touch(os.path.join(self.src, f"Yakari {i:02d}.avi")) for i in range(1, 3)]
         _touch(os.path.join(self.dest, "Yakari/Season 01/Yakari - S01E01 - Title 1x01.avi"))
         rc, out = self._run("74191", files, ["y", "y", "y"])
-        self.assertEqual(rc, 1)
+        # A blocked row is skipped, not a failure: only a real one gives rc 1.
+        self.assertEqual(rc, 0)
         self.assertIn("target exists", out)
+        self.assertIn("skipped: 1", out)
         self.assertTrue(os.path.exists(files[0]))
         self.assertTrue(
             os.path.exists(os.path.join(self.dest, "Yakari/Season 02/Yakari - S02E01 - Title 2x01.avi"))
@@ -207,7 +210,10 @@ class TestDoer(unittest.TestCase):
             _touch(os.path.join(self.src, "Die.Sendung.mit.der.Maus.05.avi")),
             _touch(os.path.join(self.src, "Meine.Freunde.03.avi")),
         ]
-        rc, out = self._run("74191", files, ["y", "y", "y"])
+        # The repeated 05 ends the default chunk (a second file with the same
+        # number is never placed silently), so season 2 is typed as 2.
+        rc, out = self._run("74191", files, ["y", "2", "y"])
+        self.assertIn("(no. 5)", out)
         self.assertEqual(rc, 0)
         self.assertIn("skipped: 0", out)
         self.assertTrue(
@@ -480,3 +486,293 @@ class TestDoer(unittest.TestCase):
             moved, _sc, failed = media_doer.execute_moves([[(src, dst)]], self.ui)
         self.assertEqual((moved, failed), (1, 0))
         self.assertTrue(os.path.exists(dst))
+
+    def test_r36_plan_keeps_sxxexx_visible_on_narrow_terminal(self):
+        name = "Die.3.Fragezeichen.und.die.geheime.Hoehle.05.German.WEBDL.1080p.x264.mkv"
+        v = _touch(os.path.join(self.src, name))
+        long_title = [{"season": 1, "number": 1, "name": "A rather long episode title " + "x" * 20}]
+        with mock.patch.object(canned_tvmaze, "EPISODES", long_title), mock.patch.object(
+            UI, "width", return_value=80
+        ):
+            _rc, out = self._run("74191", [v], ["y", "n"])
+        self.assertIn("S01E01", out)
+        self.assertIn(name, out)
+
+    def test_r37_series_folder_with_dot_is_sanitized(self):
+        dst = media_doer.format_destination(
+            self.dest, FMT, "Mr. Bean: The Animated Series", 1, 2, "Missing Teddy", ".mkv", {}
+        )
+        self.assertEqual(
+            os.path.relpath(dst, self.dest),
+            "Mr. Bean The Animated Series/Season 01/"
+            "Mr. Bean The Animated Series - S01E02 - Missing Teddy.mkv",
+        )
+
+    def test_r38_kinder_lane_behind_symlink_targets_kinder_library(self):
+        real_lane = os.path.join(self.tmp.name, "real-kinder")
+        os.makedirs(real_lane)
+        link = os.path.join(self.tmp.name, "link-kinder")
+        os.symlink(real_lane, link)
+        v = _touch(os.path.join(real_lane, "Yakari 01.avi"))
+        kinder_shows = os.path.join(self.tmp.name, "kinder-shows")
+        main_shows = os.path.join(self.tmp.name, "main-shows")
+        env = {
+            "DOER_SHOWS_DIR": main_shows,
+            "DOER_KINDER_SHOWS_DIR": kinder_shows,
+            "DOER_KINDER_LANE": link,
+            "DOER_EPISODE_FORMAT": FMT,
+            "DOER_REPLACE_AFTER": "{}",
+            "DOER_IGNORE": "[]",
+        }
+        it = iter(["y", "y"])
+        with mock.patch.dict(os.environ, env), mock.patch(
+            "builtins.input", lambda *_: next(it)
+        ), mock.patch("media_provider._http_json", canned_tvmaze.fake_http), redirect_stdout(
+            io.StringIO()
+        ):
+            rc = media_doer.main(["74191", real_lane])
+        self.assertEqual(rc, 0)
+        self.assertTrue(
+            os.path.exists(
+                os.path.join(kinder_shows, "Yakari/Season 01/Yakari - S01E01 - Title 1x01.avi")
+            )
+        )
+        self.assertFalse(os.path.exists(os.path.join(main_shows, "Yakari")))
+        self.assertFalse(os.path.exists(v))
+
+    def _run_recording(self, show_id, files, answers, replace_after=None):
+        """Like _run, plus the prompt texts — input() never prints them."""
+        it = iter(answers)
+        prompts = []
+        buf = io.StringIO()
+
+        def ask(prompt=""):
+            prompts.append(prompt)
+            return next(it)
+
+        with mock.patch("media_provider._http_json", canned_tvmaze.fake_http), mock.patch(
+            "builtins.input", ask
+        ), redirect_stdout(buf):
+            rc = media_doer.run_doer(
+                show_id, files, self.dest, FMT, replace_after or {}, self.ui
+            )
+        return rc, buf.getvalue(), prompts
+
+    def _two_season_folders(self):
+        """S1/ and S2/ with Yakari 01 + 02 each, passed in interleaved order."""
+        return [
+            _touch(os.path.join(self.src, folder, f"Yakari {n:02d}.avi"))
+            for folder, n in (("S2", 2), ("S1", 2), ("S2", 1), ("S1", 1))
+        ]
+
+    def test_r39_folders_in_turn_and_default_ends_at_restart(self):
+        eps = [
+            {"season": s, "number": n, "name": f"Title {s}x{n:02d}"}
+            for s in (1, 2)
+            for n in (1, 2, 3)
+        ]
+        with mock.patch.object(canned_tvmaze, "EPISODES", eps):
+            rc, out, prompts = self._run_recording(
+                "74191", self._two_season_folders(), ["y", "y", "y"]
+            )
+        self.assertEqual(rc, 0)
+        for season, folder in ((1, "S1"), (2, "S2")):
+            for n in (1, 2):
+                self.assertFalse(
+                    os.path.exists(os.path.join(self.src, folder, f"Yakari {n:02d}.avi"))
+                )
+                self.assertTrue(
+                    os.path.exists(
+                        os.path.join(
+                            self.dest,
+                            "Yakari",
+                            f"Season 0{season}",
+                            f"Yakari - S0{season}E0{n} - Title {season}x0{n}.avi",
+                        )
+                    )
+                )
+        # Each default covers one folder only (long or short prompt form).
+        self.assertRegex("".join(prompts), r"Season 1 \(2 files\)|the next 2 files to season 1")
+        self.assertRegex("".join(prompts), r"Season 2 \(2 files\)|the next 2 files to season 2")
+        self.assertIn('restart at "S2/Yakari 01.avi" (no. 1)', out)
+
+    def test_r40_typed_count_may_cross_a_restart(self):
+        rc, _out = self._run("74191", self._two_season_folders(), ["4", "y"])
+        self.assertEqual(rc, 0)
+        names = sorted(os.listdir(os.path.join(self.dest, "Yakari", "Season 01")))
+        self.assertEqual([n[:15] for n in names], [f"Yakari - S01E0{n}" for n in (1, 2, 3, 4)])
+
+    def test_r41_own_numbers_pick_the_episode_slot(self):
+        def numbered(*names):
+            paths = [os.path.join(self.src, n) for n in names]
+            nums = media_doer.own_numbers(paths)
+            return [nums[p] for p in paths]
+
+        self.assertEqual(
+            numbered("Die.3.Fragezeichen.05.mkv", "Die.3.Fragezeichen.06.mkv"),
+            [(5, None), (6, None)],
+        )
+        # Alone it still reads as 05 (last slot) — the rule the picker groups by.
+        self.assertEqual(numbered("Die.3.Fragezeichen.05.mkv"), [(5, None)])
+        # Dates and bare season/episode markers stay gated out before the picker.
+        self.assertEqual(numbered("Show.S01.mkv"), [(None, "no number — skipped")])
+        self.assertEqual(numbered("Show.E05.mkv"), [(None, "no number — skipped")])
+        self.assertEqual(
+            numbered("heute.show.10.12.2026.mkv"), [(None, "date-like name — skipped")]
+        )
+        # Two slots that both vary cannot be told apart.
+        self.assertEqual(
+            [r for _n, r in numbered("Show.3.05.mkv", "Show.4.06.mkv")],
+            ["ambiguous numbering in the file name"] * 2,
+        )
+        files = [_touch(os.path.join(self.src, n)) for n in ("Show.3.05.mkv", "Show.4.06.mkv")]
+        rc, out = self._run("74191", files, [])
+        self.assertEqual(rc, 0)
+        self.assertIn("ambiguous", out)
+        self.assertTrue(all(os.path.exists(f) for f in files))
+
+    def test_r42_season_prompt_shows_the_picked_number(self):
+        v = _touch(os.path.join(self.src, "Die.3.Fragezeichen.05.mkv"))
+        rc, out = self._run("74191", [v], ["y", "n"])
+        self.assertEqual(rc, 3)
+        self.assertIn("(no. 5)", out)
+        self.assertNotIn("not consecutive", out)
+
+    def test_r43_k_keeps_file_numbers_across_a_gap(self):
+        files = [
+            _touch(os.path.join(self.src, f"Yakari {n:02d}.avi"))
+            for n in (1, 2, 3, 4, 5, 10, 11, 12, 13)
+        ]
+        rc, _out = self._run("74191", files, ["k", "y"])
+        self.assertEqual(rc, 0)
+        names = sorted(os.listdir(os.path.join(self.dest, "Yakari", "Season 01")))
+        self.assertEqual(len(names), 9)
+        for n in (5, 10, 13):
+            self.assertIn(f"Yakari - S01E{n:02d}", " ".join(names))
+        self.assertNotIn("Yakari - S01E06", " ".join(names))
+
+    def test_r44_typed_count_stays_on_the_season(self):
+        files = [_touch(os.path.join(self.src, f"Yakari {n:02d}.avi")) for n in range(1, 10)]
+        rc, _out = self._run("74191", files, ["5", "4:10", "y"])
+        self.assertEqual(rc, 0)
+        names = sorted(os.listdir(os.path.join(self.dest, "Yakari", "Season 01")))
+        self.assertEqual(
+            [n[9:15] for n in names],
+            ["S01E01", "S01E02", "S01E03", "S01E04", "S01E05", "S01E10", "S01E11", "S01E12", "S01E13"],
+        )
+
+    def test_r45_season_jump_forward_only(self):
+        files = [_touch(os.path.join(self.src, f"Yakari {n:02d}.avi")) for n in (1, 2, 3)]
+        # No season 9, and season 1 lies behind: both re-ask, nothing moves.
+        rc, out = self._run("74191", files, ["s9", "n", "n", "n", "n", "n"])
+        self.assertEqual(rc, 0)
+        self.assertIn("invalid answer", out)
+        rc, out = self._run("74191", files, ["s2", "s1", "n", "n", "n", "n"])
+        self.assertEqual(rc, 0)
+        self.assertIn("jumps go forward only", out)
+        self.assertTrue(all(os.path.exists(f) for f in files))
+        rc, _out = self._run("74191", files, ["s3", "y", "y"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(
+            os.path.exists(
+                os.path.join(self.dest, "Yakari/Season 03/Yakari - S03E01 - Title 3x01.avi")
+            )
+        )
+
+    def test_r46_mixed_sxxexx_series_warns(self):
+        files = [_touch(os.path.join(self.src, n)) for n in ("A.S01E01.mkv", "B.S01E02.mkv")]
+        rc, out = self._run("74191", files, ["y"])
+        self.assertEqual(rc, 0)
+        self.assertIn("more than one series: " + '"A", "B"', out)
+
+    def test_r47_r_redoes_the_season_answers(self):
+        files = [_touch(os.path.join(self.src, f"Yakari {n:02d}.avi")) for n in (1, 2)]
+        rc, _out = self._run("74191", files, ["n", "y", "r", "y", "n", "n", "n", "n", "y"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(
+            os.path.exists(
+                os.path.join(self.dest, "Yakari/Season 01/Yakari - S01E01 - Title 1x01.avi")
+            )
+        )
+        self.assertTrue(os.path.exists(files[1]))
+        # EOF at the plan prompt still declines — r never loops on a closed stdin.
+        answers = iter(["n", "y"])
+
+        def ask_or_eof(prompt=""):
+            try:
+                return next(answers)
+            except StopIteration:
+                raise EOFError
+
+        with mock.patch("media_provider._http_json", canned_tvmaze.fake_http), mock.patch(
+            "builtins.input", ask_or_eof
+        ), redirect_stdout(io.StringIO()):
+            rc = media_doer.run_doer("74191", files, self.dest, FMT, {}, self.ui)
+        self.assertEqual(rc, 3)
+
+    def test_r48_plan_marks_library_conflicts_before_the_prompt(self):
+        files = [_touch(os.path.join(self.src, f"Yakari {n:02d}.avi")) for n in (1, 2)]
+        _touch(os.path.join(self.dest, "Yakari/Season 01/Yakari - S01E01 - Other cut.mkv"))
+        rc, out = self._run("74191", files, ["y", "y", "n"])
+        self.assertEqual(rc, 3)
+        self.assertIn("already in library", out)
+        self.assertIn("1 of these cannot be placed", out)
+        self.assertTrue(all(os.path.exists(f) for f in files))
+
+    def test_r49_plan_marks_batch_twins(self):
+        files = [_touch(os.path.join(self.src, n)) for n in ("A.S01E01.mkv", "A.S01E01.avi")]
+        rc, out = self._run("74191", files, ["n"])
+        self.assertEqual(rc, 3)
+        self.assertIn("duplicate S01E01 in this batch", out)
+
+    def test_r50_k_warns_when_numbers_run_past_the_season(self):
+        files = [_touch(os.path.join(self.src, f"Yakari {n:02d}.avi")) for n in range(1, 14)]
+        rc, out = self._run("74191", files, ["k", "n"])
+        self.assertEqual(rc, 3)
+        self.assertIn("12 file number(s) run past season 1's 1 episodes", out)
+        self.assertTrue(all(os.path.exists(f) for f in files))
+
+    def test_r51_own_numbers_share_the_gate_pattern(self):
+        def numbered(*names):
+            paths = [os.path.join(self.src, n) for n in names]
+            nums = media_doer.own_numbers(paths)
+            return [nums[p] for p in paths]
+
+        # "_" is a separator for the gate, so the slot picker sees it too.
+        self.assertEqual(
+            numbered("Feuerwehrmann_Sam_05.mkv", "Feuerwehrmann_Sam_06.mkv"),
+            [(5, None), (6, None)],
+        )
+        self.assertEqual(numbered("Show_05.mkv"), [(5, None)])
+        self.assertEqual(
+            numbered("Show_05_Part_2.mkv", "Show_06_Part_2.mkv"), [(5, None), (6, None)]
+        )
+        # A bare "S01." season marker is not an episode slot.
+        self.assertEqual(numbered("Show.S01.05.mkv", "Show.S02.06.mkv"), [(5, None), (6, None)])
+        # Numbers that share one separator are still two slots.
+        self.assertEqual(numbered("Show.2.05.mkv", "Show.2.06.mkv"), [(5, None), (6, None)])
+        # The underscore path hits the same slot picker.
+        self.assertEqual([n for n, _r in numbered("Show_3_05.mkv", "Show_4_06.mkv")], [None, None])
+        self.assertEqual(numbered("Show_2_05.mkv", "Show_2_06.mkv"), [(5, None), (6, None)])
+
+    def test_r52_plan_marks_a_taken_sidecar_destination(self):
+        video = _touch(os.path.join(self.src, "Yakari 01.avi"))
+        sidecar = _touch(os.path.join(self.src, "Yakari 01.de.srt"))
+        _touch(os.path.join(self.dest, "Yakari/Season 01/Yakari - S01E01 - Title 1x01.de.srt"))
+        rc, out = self._run("74191", [video], ["y", "n"])
+        self.assertEqual(rc, 3)
+        self.assertIn("target exists", out)
+        self.assertTrue(os.path.exists(video) and os.path.exists(sidecar))
+
+    def test_r53_blocked_rows_are_skipped_not_failed(self):
+        files = [_touch(os.path.join(self.src, f"Yakari {n:02d}.avi")) for n in (1, 2)]
+        _touch(os.path.join(self.dest, "Yakari/Season 01/Yakari - S01E01 - Other cut.avi"))
+        rc, out = self._run("74191", files, ["y", "y", "y"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(files[0]))
+        self.assertTrue(
+            os.path.exists(
+                os.path.join(self.dest, "Yakari/Season 02/Yakari - S02E01 - Title 2x01.avi")
+            )
+        )
+        self.assertIn("skipped: 1 (Yakari 01.avi (not moved", out)

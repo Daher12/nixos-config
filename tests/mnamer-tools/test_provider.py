@@ -1,3 +1,4 @@
+import http.client
 import unittest
 import urllib.error
 from unittest import mock
@@ -89,3 +90,56 @@ class TestProvider(unittest.TestCase):
             "media_provider.urllib.request.urlopen", side_effect=missing
         ):
             self.assertIsNone(media_provider._http_json("https://api.tvmaze.com/x"))
+
+    def test_m10_show_and_episodes_in_one_request(self):
+        embedded = dict(canned_tvmaze.YAKARI, _embedded={"episodes": canned_tvmaze.EPISODES})
+        asked = []
+
+        def http(url, params=None, headers=None, timeout=10):
+            canned_tvmaze.CALLS.append(url)
+            asked.append(params)
+            return embedded
+
+        with mock.patch("media_provider._http_json", http):
+            show = media_provider.get_show("74191")
+            eps = media_provider.get_episodes("74191")
+        self.assertEqual(show["seasons"], {1: 1, 2: 26, 3: 26, 4: 26, 5: 26})
+        self.assertEqual(len(eps), 105)
+        self.assertEqual(canned_tvmaze.CALLS, ["https://api.tvmaze.com/shows/74191"])
+        self.assertEqual(asked, [{"embed": "episodes"}])
+
+    def test_m11_incomplete_read_is_retried_then_reported(self):
+        cut = http.client.IncompleteRead(b"partial")
+        with mock.patch(
+            "media_provider.urllib.request.urlopen", side_effect=[cut, _Response(b'{"ok": true}')]
+        ) as urlopen, mock.patch("media_provider.time.sleep"):
+            self.assertEqual(media_provider._http_json("https://api.tvmaze.com/x"), {"ok": True})
+        self.assertEqual(urlopen.call_count, 2)
+        with mock.patch(
+            "media_provider.urllib.request.urlopen", side_effect=cut
+        ), mock.patch("media_provider.time.sleep") as sleep:
+            with self.assertRaises(media_provider.ProviderError):
+                media_provider._http_json("https://api.tvmaze.com/x")
+        self.assertEqual(sleep.call_count, media_provider._MAX_ATTEMPTS - 1)
+
+    def test_m12_empty_embed_falls_back_and_is_not_cached(self):
+        for embedded in (None, []):
+            show_json = dict(canned_tvmaze.YAKARI)
+            if embedded is not None:
+                show_json["_embedded"] = {"episodes": embedded}
+            media_provider._EPISODE_CACHE.clear()
+            with mock.patch(
+                "media_provider._http_json",
+                side_effect=lambda url, _show=show_json, **_kw: (
+                    _show if url.endswith("/74191") else []
+                ),
+            ) as http:
+                self.assertEqual(media_provider.get_show("74191")["seasons"], {})
+                self.assertEqual(media_provider.get_episodes("74191"), {})
+            # Nothing embedded was trusted and nothing empty was cached: the
+            # plain list is asked for again.
+            self.assertEqual(
+                [c.args[0].rsplit("/", 1)[-1] for c in http.call_args_list],
+                ["74191", "episodes", "episodes"],
+            )
+            self.assertEqual(media_provider._EPISODE_CACHE, {})

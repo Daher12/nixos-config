@@ -3,8 +3,10 @@
 #
 # Usage: doer <tvmaze-id> [folder] [--ascii]
 #
-# Numbering rule: inside each confirmed season chunk, episodes are numbered
-# by position starting at 1 (or <start> when answered `<count>:<start>`).
+# Numbering rule: episodes are numbered by position inside each confirmed
+# season chunk (from 1, or <start> with `<count>:<start>`), or by each file's
+# own number with `k`. Files go folder by folder; the default chunk ends
+# where the file numbers restart.
 # Each file is moved straight to its final library destination (os.replace,
 # falling back to copy + fsync + size verify + unlink on EXDEV).
 # Files with an explicit SxxExx / 1x02 name are placed directly from the file name (no season prompt).
@@ -32,6 +34,11 @@ _SXXEXX_RE = re.compile(r"(?i)(?:^|[\s._-])(?:s(\d{1,3})e(\d{1,3})|(\d{1,2})x(\d
 # "Maus.05") numberable while still rejecting a standalone "s.01"/"e.01"
 # season/episode marker.
 _OWN_NUM_RE = re.compile(r"(?:^|[\s._-])(?<!(?<!\w)[sSeE][._-])(\d{1,3})(?:[\s._-]|$)")
+# The same boundaries as _OWN_NUM_RE, but zero-width: a separator between
+# two numbers ("Show.3.05") belongs to both, so neither one is swallowed.
+_OWN_NUM_SLOT_RE = re.compile(
+    r"(?:^|(?<=[\s._-]))(?<!(?<!\w)[sSeE][._-])(\d{1,3})(?=[\s._-]|$)"
+)
 _YEAR_RE = re.compile(r"(?:^|[\s._-])(19\d{2}|20\d{2})(?:[\s._-]|$)")
 _DATE_RE = re.compile(
     r"(?:^|[\s._-])(?:"
@@ -77,9 +84,12 @@ def parse_sxxexx(path):
     return int(m.group(3)), int(m.group(4)), m.start()
 
 
+def natural_text_key(text):
+    return [int(p) if p.isdigit() else p for p in _NAT_RE.split(text.lower())]
+
+
 def natural_key(path):
-    name = os.path.basename(path).lower()
-    return [int(p) if p.isdigit() else p for p in _NAT_RE.split(name)]
+    return natural_text_key(os.path.basename(path))
 
 
 def is_ignored(path, patterns):
@@ -184,19 +194,111 @@ def parse_own_number(path):
     return None, "no number — skipped"
 
 
+def number_layout(stem):
+    """(matches, template) for a file's own numbers in a tag-stripped stem.
+
+    Same boundaries as the parse_own_number gate, so the two cannot
+    disagree ("_" separates here too), but zero-width: the separator
+    between two numbers ("Show.3.05") belongs to both and is not swallowed.
+    """
+    matches = list(_OWN_NUM_SLOT_RE.finditer(stem))
+    parts = []
+    prev = 0
+    for m in matches:
+        parts.append(stem[prev : m.start()])
+        parts.append("#")
+        prev = m.end()
+    parts.append(stem[prev:])
+    return matches, "".join(parts)
+
+
+def pick_episode_slot(layouts):
+    """Index of the number slot that is the episode, or None if ambiguous.
+
+    layouts: [(matches, template)] for files sharing one template. One
+    number means no choice. With several, prefer the only slot whose value
+    differs between siblings (Die.3.Fragezeichen.05 -> the 05); no
+    variation falls back to the last slot, several varying slots is
+    ambiguous.
+    """
+    nslots = len(layouts[0][0])
+    if nslots == 0:
+        return None
+    if nslots == 1:
+        return 0
+    values = [[int(m.group(1)) for m in matches] for matches, _template in layouts]
+    varying = [i for i in range(nslots) if len({v[i] for v in values}) > 1]
+    if len(varying) == 1:
+        return varying[0]
+    if varying:
+        return None
+    return nslots - 1
+
+
+def episode_slots(paths):
+    """{path: (matches, slot | None)} — which number in each name is the episode.
+
+    Files sharing one number template pick their slot together: comparing
+    siblings is what tells the 05 in "Die.3.Fragezeichen.05" from the 3 that
+    belongs to the title.
+    """
+    by_template = {}
+    for path in paths:
+        stem = os.path.splitext(os.path.basename(path))[0]
+        matches, template = number_layout(episode_stem(stem))
+        if matches:
+            by_template.setdefault(template, []).append((path, matches))
+    out = {}
+    for template, group in by_template.items():
+        slot = pick_episode_slot([(matches, template) for _path, matches in group])
+        for path, matches in group:
+            out[path] = (matches, slot)
+    return out
+
+
+def own_numbers(paths):
+    """{path: (number | None, reason | None)} — the episode number of each file.
+
+    parse_own_number gates first (dates, no number, bare season markers);
+    the files that pass get their number from the shared slot picker, so the
+    doer reads the same number the mnamer-tools picker grouped them by.
+    """
+    out = {}
+    gated = []
+    for path in paths:
+        num, reason = parse_own_number(path)
+        if num is None:
+            out[path] = (None, reason)
+        else:
+            gated.append(path)
+    slots = episode_slots(gated)
+    for path in gated:
+        matches, slot = slots[path]
+        out[path] = (
+            (None, "ambiguous numbering in the file name")
+            if slot is None
+            else (int(matches[slot].group(1)), None)
+        )
+    return out
+
+
 def _replace_slashes(text):
     return text.replace("/", "-").replace("\\", "-")
 
 
-def _sanitize_component(text):
-    base, ext = os.path.splitext(text)
+def _sanitize_component(text, is_file):
+    # Only the file name has an extension. For a folder name splitext hands
+    # everything after the last dot to `ext` and leaves it unsanitized
+    # ("Mr. Bean: The Animated Series" kept its colon).
+    base, ext = os.path.splitext(text) if is_file else (text, "")
     base = re.sub(r"\s+", " ", base)
     base = _MNAME_ILLEGAL_RE.sub("", base)
     return base.strip("-., ") + ext
 
 
 def _sanitize_relpath(rel):
-    return "/".join(_sanitize_component(p) for p in rel.split("/") if p)
+    parts = [p for p in rel.split("/") if p]
+    return "/".join(_sanitize_component(p, i == len(parts) - 1) for i, p in enumerate(parts))
 
 
 def _fold_name(text):
@@ -314,6 +416,61 @@ def _existing_episode(dst):
     return None
 
 
+def _human_size(n):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def size_comparison(existing, lane_file):
+    """'<library> there vs <lane> here' — what settles a collision by eye."""
+    try:
+        there = _human_size(os.path.getsize(existing))
+        here = _human_size(os.path.getsize(lane_file))
+    except (OSError, TypeError):
+        return "size unknown"
+    return f"{there} there vs {here} here"
+
+
+def plan_conflicts(groups):
+    """Per group: why execute_moves would skip it, or None.
+
+    The same checks execute_moves makes, plus the twins inside this batch
+    that it only meets on disk once their own group has moved.
+    """
+    claimed, episodes, out = set(), set(), []
+    for group in groups:
+        why = None
+        for _src, dst in group:
+            if os.path.lexists(dst):
+                why = "target exists"
+            elif dst in claimed:
+                why = "duplicate destination in this batch"
+            if why:
+                break
+        first_dst = group[0][1]
+        key = None
+        if os.path.splitext(first_dst)[1].lstrip(".").lower() in VIDEO_MASK:
+            se = parse_sxxexx(first_dst)
+            if se:
+                key = (os.path.dirname(first_dst), se[0], se[1])
+        if why is None:
+            if key in episodes:
+                why = f"duplicate S{se[0]:02d}E{se[1]:02d} in this batch"
+            elif key and _existing_episode(first_dst):
+                why = (
+                    "already in library "
+                    f"({size_comparison(_existing_episode(first_dst), group[0][0])})"
+                )
+        if why is None:
+            claimed.update(dst for _src, dst in group)
+            if key:
+                episodes.add(key)
+        out.append(why)
+    return out
+
+
 def execute_moves(groups, ui):
     """Move pre-planned groups: [(src, dst), ...] with the video first.
 
@@ -386,15 +543,24 @@ def execute_moves(groups, ui):
     return moved_videos, moved_sidecars, failed
 
 
-def _parse_season_answer(ans, default_count):
+_SEASON_JUMP_RE = re.compile(r"s(\d{1,3})")
+
+
+def _parse_season_answer(ans):
     """Parse season confirmation input.
 
-    Returns ("take", count, start) | ("skip", 0, 0) | None (invalid).
+    Returns ("take", count, start) — a count of None means the default —
+    | ("keep", 0, 0) | ("skip", 0, 0) | ("jump", season, 0) | None (invalid).
     """
     if ans == "y":
-        return ("take", default_count, 1)
+        return ("take", None, 1)
     if ans == "n":
         return ("skip", 0, 0)
+    if ans == "k":
+        return ("keep", 0, 0)
+    m = _SEASON_JUMP_RE.fullmatch(ans)
+    if m:
+        return ("jump", int(m.group(1)), 0)
     if ":" in ans:
         parts = ans.split(":", 1)
         if parts[0].isdigit() and parts[1].isdigit():
@@ -419,6 +585,19 @@ def _fmt_years(premiered, ended):
     return ""
 
 
+def _file_labels(videos):
+    """Display name per file: the basename, or the folder-relative path once
+    files from several folders are in play ("S1/Show 01.mkv")."""
+    folders = {os.path.dirname(v) for v in videos}
+    if len(folders) < 2:
+        return {v: os.path.basename(v) for v in videos}
+    try:
+        base = os.path.commonpath(sorted(folders))
+    except ValueError:
+        return {v: os.path.basename(v) for v in videos}
+    return {v: os.path.relpath(v, base) for v in videos}
+
+
 def run_doer(
     show_id,
     files,
@@ -439,15 +618,18 @@ def run_doer(
             if os.path.splitext(f)[1].lstrip(".").lower() in VIDEO_MASK
             and not is_ignored(f, ignore_patterns)
         ],
-        key=natural_key,
+        # Folder first: "S1/Show 01" and "S2/Show 01" must not interleave,
+        # or numbering by position mixes two seasons.
+        key=lambda p: (natural_text_key(os.path.dirname(p)), natural_key(p)),
     )
     if not videos:
         print(ui.dim("no video files found — nothing to do"))
         return 0
+    labels = _file_labels(videos)
 
     print(ui.bold(f"{len(videos)} files, in this order:"))
     for v in videos[:10]:
-        print(f"  {os.path.basename(v)}")
+        print(f"  {labels[v]}")
     if len(videos) > 10:
         print(ui.dim(ui.clean(f"  … {len(videos) - 10} more")))
 
@@ -468,30 +650,37 @@ def run_doer(
         )
     )
 
+    nums = own_numbers(videos)
     preassigned = []
     numbered = []
     skipped = []
+    series = {}  # normalized prefix -> as written, for the SxxExx files
     for v in videos:
         if is_multi_episode(v):
             skipped.append((v, "multi-episode file — manual handling"))
-            print(ui.dim(ui.clean(f"  {os.path.basename(v)}: multi-episode file — skipped")))
+            print(ui.dim(ui.clean(f"  {labels[v]}: multi-episode file — skipped")))
             continue
         se = parse_sxxexx(v)
         if se is not None:
-            s_num, e_num, _pos = se
+            s_num, e_num, pos = se
             preassigned.append((v, s_num, e_num))
+            prefix = os.path.splitext(os.path.basename(v))[0][:pos].rstrip(" ._-")
+            if prefix:
+                series.setdefault(
+                    re.sub(r"[\s._-]+", " ", prefix).strip().lower(), prefix
+                )
             print(
                 ui.dim(
                     ui.clean(
-                        f"  {os.path.basename(v)}: S{s_num:02d}E{e_num:02d} from the file name"
+                        f"  {labels[v]}: S{s_num:02d}E{e_num:02d} from the file name"
                     )
                 )
             )
             continue
-        num, reason = parse_own_number(v)
+        num, reason = nums[v]
         if num is None:
             skipped.append((v, reason))
-            print(ui.dim(ui.clean(f"  {os.path.basename(v)}: {reason}")))
+            print(ui.dim(ui.clean(f"  {labels[v]}: {reason}")))
         else:
             numbered.append((v, num))
 
@@ -499,17 +688,44 @@ def run_doer(
         print(ui.dim(ui.clean(f"moved: 0 — skipped: {len(skipped)}")))
         return 0
 
-    nums = [n for _, n in numbered]
-    if any(b <= a for a, b in zip(nums, nums[1:])):
-        print(ui.amber("WARNING: file numbers are not strictly increasing in sorted order"))
-    if nums and nums != list(range(nums[0], nums[0] + len(nums))):
-        shown = ", ".join(str(n) for n in nums)
+    if len(series) > 1:
+        shown = ", ".join(f'"{p}"' for p in sorted(series.values()))
         print(
             ui.amber(
-                f"WARNING: file numbers are not consecutive ({shown}) — "
-                "episodes will be numbered by position"
+                ui.clean(
+                    f"WARNING: SxxExx files from more than one series: {shown} — "
+                    "check the plan before confirming"
+                )
             )
         )
+
+    # A restart (the next file number is not higher) is where another folder
+    # or a duplicate begins. The default answer never crosses one, and
+    # "not consecutive" is judged per run so a second season's 01 is no gap.
+    restarts = [
+        i for i in range(1, len(numbered)) if numbered[i][1] <= numbered[i - 1][1]
+    ]
+    for i in restarts:
+        print(
+            ui.amber(
+                ui.clean(
+                    f'WARNING: file numbers restart at "{labels[numbered[i][0]]}" '
+                    f"(no. {numbered[i][1]}) — the default answer ends there"
+                )
+            )
+        )
+    start = 0
+    for end in restarts + [len(numbered)]:
+        run = [n for _v, n in numbered[start:end]]
+        if run and run != list(range(run[0], run[0] + len(run))):
+            print(
+                ui.amber(
+                    f"WARNING: file numbers are not consecutive "
+                    f"({', '.join(map(str, run))}) — episodes will be numbered "
+                    "by position (k keeps the file numbers)"
+                )
+            )
+        start = end
 
     try:
         episodes = media_provider.get_episodes(show_id)
@@ -517,80 +733,169 @@ def run_doer(
         print(ui.red(f"TVMaze error: {exc}"))
         return 1
 
-    assignments = []  # (video_path, season, ep_num, title)
-    idx = 0
-    for season_num in sorted(seasons):
-        if idx >= len(numbered):
-            break
-        tv_count = seasons[season_num]
-        while True:
+    order = sorted(seasons)
+
+    def run_to_restart(idx):
+        """Files from idx up to the next restart, or the end."""
+        return next((r - idx for r in restarts if r > idx), len(numbered) - idx)
+
+    def ask_seasons():
+        """Season prompts -> [(video, season, episode, title)]; None = declined."""
+        result = []
+        idx = pos = 0
+        while pos < len(order) and idx < len(numbered):
+            season_num = order[pos]
             cur_path, cur_own = numbered[idx]
-            rem = len(numbered) - idx
-            take_default = min(tv_count, rem)
-            box = Box(ui, f"SEASON {season_num}", count=f"{rem} left")
+            left = len(numbered) - idx
+            take_default = min(seasons[season_num], left, run_to_restart(idx))
+            box = Box(ui, f"SEASON {season_num}", count=f"{left} left")
             box.plain(
-                f"TVMaze has {tv_count} episodes. Next file: \"{os.path.basename(cur_path)}\" (no. {cur_own})."
+                f"TVMaze has {seasons[season_num]} episodes. Next file: "
+                f"\"{labels[cur_path]}\" (no. {cur_own})."
             )
             box.flush()
             ans = box.ask(
-                f"Rename the next {take_default} files to season {season_num}, numbered from 1? [y / n / <count> / <count>:<start>]",
-                short=f"Season {season_num} ({take_default} files)? [y/n/count/count:start]",
+                f"Rename the next {take_default} files to season {season_num}, "
+                "numbered from 1? [y / n / k / <count> / <count>:<start> / s<n>]",
+                short=f"Season {season_num} ({take_default} files)? "
+                "[y/n/k/count/count:start/sN]",
             )
             if ans is None:
                 print(ui.dim(ui.clean("declined — nothing was changed")))
-                return 3
-            parsed = _parse_season_answer(ans, take_default)
+                return None
+            parsed = _parse_season_answer(ans)
             if parsed is None:
-                print(ui.amber("invalid answer — use y, n, <count>, or <count>:<start>"))
+                print(
+                    ui.amber(
+                        ui.clean(
+                            "invalid answer — use y, n, k, <count>, <count>:<start> "
+                            "or s<n>"
+                        )
+                    )
+                )
                 continue
-            action, count, start = parsed
+            action, count, first_ep = parsed
+            if action == "jump":
+                if count not in seasons or order.index(count) < pos:
+                    print(
+                        ui.amber(
+                            ui.clean(
+                                f"invalid answer — no season {count} ahead on TVMaze "
+                                "(jumps go forward only)"
+                            )
+                        )
+                    )
+                    continue
+                pos = order.index(count)
+                continue
             if action == "skip":
-                break
+                pos += 1
+                continue
+            typed = count is not None
+            if action == "keep":
+                count = run_to_restart(idx)
+            elif not typed:
+                count = take_default
             chunk = numbered[idx : idx + count]
-            for offset, (vpath, _own) in enumerate(chunk):
-                ep_num = start + offset
-                title = episodes.get((season_num, ep_num), "")
-                assignments.append((vpath, season_num, ep_num, title))
+            for offset, (vpath, own) in enumerate(chunk):
+                ep_num = own if action == "keep" else first_ep + offset
+                result.append(
+                    (vpath, season_num, ep_num, episodes.get((season_num, ep_num), ""))
+                )
+            if action == "keep":
+                over = [own for _v, own in chunk if own > seasons[season_num]]
+                if over:
+                    print(
+                        ui.amber(
+                            ui.clean(
+                                f"WARNING: {len(over)} file number(s) run past season "
+                                f"{season_num}'s {seasons[season_num]} episodes on TVMaze "
+                                f"(up to no. {max(over)}) — they are placed without a title"
+                            )
+                        )
+                    )
             idx += len(chunk)
-            break
+            # A typed count may have placed only part of the season (E01-05,
+            # then E10-13): ask about the rest here. y and k took the default
+            # and move on.
+            if action == "take" and typed and idx < len(numbered):
+                continue
+            pos += 1
+        return result
 
-    while idx < len(numbered):
-        vpath, _own = numbered[idx]
-        skipped.append((vpath, "skipped (no season left on TVMaze)"))
-        idx += 1
+    while True:
+        placed = ask_seasons() if numbered else []
+        if placed is None:
+            return 3
+        assignments = [
+            (v, s, e, episodes.get((s, e), "")) for v, s, e in preassigned
+        ] + placed
+        if not assignments:
+            print(ui.dim(ui.clean(f"moved: 0 — skipped: {len(skipped)}")))
+            return 0
 
-    assignments = [
-        (v, s, e, episodes.get((s, e), "")) for v, s, e in preassigned
-    ] + assignments
+        # Groups and their conflicts are worked out before the prompt, so a
+        # taken destination or a twin episode shows in the plan instead of
+        # failing only after the "y".
+        groups = []
+        for vpath, s_num, e_num, title in assignments:
+            _stem, ext = os.path.splitext(vpath)
+            dst = format_destination(
+                dest_root, episode_format, show["name"], s_num, e_num, title, ext, replace_after
+            )
+            group = [(vpath, dst)]
+            for sc in find_sidecars(vpath):
+                group.append((sc, sidecar_destination(vpath, dst, sc)))
+            groups.append(group)
+        conflicts = plan_conflicts(groups)
 
-    if not assignments:
-        print(ui.dim(ui.clean(f"moved: 0 — skipped: {len(skipped)}")))
-        return 0
-
-    plan_box = Box(ui, "RENUMBER PLAN", count=len(assignments))
-    for i, (vpath, s_num, e_num, title) in enumerate(assignments):
-        t_label = title if title else "(no title on TVMaze)"
-        plan_box.row(
-            f"{os.path.basename(vpath)} → S{s_num:02d}E{e_num:02d} · {t_label}",
-            last=(i == len(assignments) - 1),
+        plan_box = Box(ui, "RENUMBER PLAN", count=len(assignments))
+        for i, (vpath, s_num, e_num, title) in enumerate(assignments):
+            t_label = title if title else "(no title on TVMaze)"
+            # Two lines: Box.flush cuts long rows in the middle, which hid the
+            # SxxExx behind a long scene name.
+            plan_box.row(labels[vpath], last=(i == len(assignments) - 1))
+            if conflicts[i]:
+                plan_box.sub(
+                    f"S{s_num:02d}E{e_num:02d} · {ui.g['fail']} {conflicts[i]} · {t_label}",
+                    ui.red,
+                )
+            else:
+                plan_box.sub(f"S{s_num:02d}E{e_num:02d} · {t_label}")
+        plan_box.flush()
+        blocked = sum(1 for why in conflicts if why)
+        if blocked:
+            print(
+                ui.amber(
+                    ui.clean(
+                        f"{blocked} of these cannot be placed ({ui.g['fail']}) — "
+                        "they stay where they are"
+                    )
+                )
+            )
+        ans = plan_box.ask(
+            f"rename and move these {len(assignments)} files?"
+            + (" [y/N / r]" if numbered else " [y/N]")
         )
-    plan_box.flush()
-    ans = plan_box.ask(f"rename and move these {len(assignments)} files? [y/N]")
-    if ans != "y":
-        print(ui.dim(ui.clean("declined — nothing was changed")))
-        return 3
+        # r: the season answers were wrong — nothing has moved, ask again.
+        if ans == "r" and numbered:
+            continue
+        if ans != "y":
+            print(ui.dim(ui.clean("declined — nothing was changed")))
+            return 3
+        break
 
-    # One group per video: the video plus its same-stem sidecars.
-    groups = []
-    for vpath, s_num, e_num, title in assignments:
-        _stem, ext = os.path.splitext(vpath)
-        dst = format_destination(
-            dest_root, episode_format, show["name"], s_num, e_num, title, ext, replace_after
-        )
-        group = [(vpath, dst)]
-        for sc in find_sidecars(vpath):
-            group.append((sc, sidecar_destination(vpath, dst, sc)))
-        groups.append(group)
+    # Rows the plan marked stay where they are: reported as skipped, so only
+    # a real failure makes the exit code 1 (and the picker keeps its pick).
+    for (vpath, _s, _e, _t), why in zip(assignments, conflicts):
+        if why:
+            skipped.append((vpath, f"not moved — {why}"))
+    groups = [group for group, why in zip(groups, conflicts) if not why]
+
+    placed_paths = {v for v, _s, _e, _t in placed}
+    for vpath, _own in numbered:
+        if vpath not in placed_paths:
+            skipped.append((vpath, "skipped (no season left on TVMaze)"))
 
     moved_videos, moved_sidecars, failed = execute_moves(groups, ui)
 
@@ -653,11 +958,13 @@ def parse_args(argv=None):
 def main(argv=None):
     args = parse_args(argv)
     ui = UI(ascii_mode=args.ascii)
-    folder = os.path.abspath(args.folder)
+    # realpath, not abspath: os.getcwd() is the physical path, so a lane
+    # reached through a symlink would fail the kinder check below.
+    folder = os.path.realpath(args.folder)
     if not os.path.isdir(folder):
         print(f"doer: not a directory: {folder}", file=sys.stderr)
         return 1
-    kinder_lane = os.path.abspath(args.kinder_lane)
+    kinder_lane = os.path.realpath(args.kinder_lane)
     in_kinder = folder == kinder_lane or folder.startswith(kinder_lane + os.sep)
     dest_root = args.kinder_shows_dir if in_kinder else args.shows_dir
     videos = collect_videos(folder, args.ignore_patterns)

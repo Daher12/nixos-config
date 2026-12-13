@@ -9,6 +9,7 @@
 # Designed so TVDb v4 (API key from a sops secret) can slot in later as a
 # second implementation selected by id prefix (e.g. "tvdb-84458").
 
+import http.client
 import json
 import re
 import time
@@ -60,7 +61,8 @@ def _http_json(url, params=None, headers=None, timeout=10):
                 time.sleep(_retry_delay(exc, attempt))
                 continue
             raise ProviderError(f"HTTP {exc.code} from {url}") from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        # IncompleteRead and its kind are HTTPException, not OSError.
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
             if attempt + 1 < _MAX_ATTEMPTS:
                 time.sleep(min(_RETRY_BASE * (2**attempt), 10.0))
                 continue
@@ -85,8 +87,12 @@ def _split(show_id):
 def _fetch_tvmaze_episodes(num_id):
     key = f"tvmaze:{num_id}"
     if key not in _EPISODE_CACHE:
-        data = _http_json(f"{TVMAZE_BASE}/shows/{num_id}/episodes", params={"specials": "0"})
-        _EPISODE_CACHE[key] = data if isinstance(data, list) else []
+        # No `specials` flag: TVMaze leaves specials out unless asked for them.
+        # An empty answer is not cached, so the next call asks again.
+        data = _http_json(f"{TVMAZE_BASE}/shows/{num_id}/episodes")
+        if not (isinstance(data, list) and data):
+            return []
+        _EPISODE_CACHE[key] = data
     return _EPISODE_CACHE[key]
 
 
@@ -123,9 +129,19 @@ def get_show(show_id):
      "seasons": {season_num: count}}.
     """
     _provider, num_id = _split(show_id)
-    show = _http_json(f"{TVMAZE_BASE}/shows/{num_id}")
+    # Show and episodes in one request (the episode list comes embedded); the
+    # plain list is still fetched when nothing is embedded. TVMaze allows
+    # about 20 calls per 10 s per IP.
+    show = _http_json(f"{TVMAZE_BASE}/shows/{num_id}", params={"embed": "episodes"})
     if show is None:
         return None
+    embedded = show.get("_embedded") if isinstance(show, dict) else None
+    embedded = (embedded or {}).get("episodes")
+    key = f"tvmaze:{num_id}"
+    # Only a populated list is trusted: an absent or empty one falls through
+    # to the plain episode list instead of meaning "no seasons".
+    if isinstance(embedded, list) and embedded and key not in _EPISODE_CACHE:
+        _EPISODE_CACHE[key] = embedded
     episodes = _fetch_tvmaze_episodes(num_id)
     seasons = {}
     for ep in episodes:

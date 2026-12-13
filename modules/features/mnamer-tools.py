@@ -27,8 +27,6 @@ import media_provider
 from mnamer_ui import Box, UI
 
 MASK = {"mkv", "mp4", "m4v", "avi", "ts", "wmv", "srt", "ass", "ssa", "sub", "idx"}
-# Standalone 1-3 digit numbers (4-digit years are deliberately excluded).
-_NUM_RE = re.compile(r"(?<![\w])\d{1,3}(?![\w])")
 _YEAR_IN_NAME = re.compile(r"(?<![\w])(?:19|20)\d{2}(?![\w])")
 _EPS_RE = re.compile(r"(?i)(?:^|[\s._-])s(\d{1,3})e(\d{1,3})(?:[\s._-]|$)")
 
@@ -263,7 +261,10 @@ def _demote_duplicate_episodes(records):
         )
         if hit:
             r["status"] = "collision"
-            r["reason"] = f"S{key[0]:02d}E{key[1]:02d} already in the library ({hit})"
+            r["reason"] = (
+                f"S{key[0]:02d}E{key[1]:02d} already in the library "
+                f"({media_doer.size_comparison(os.path.join(season_dir, hit), r.get('source'))}: {hit})"
+            )
 
 
 def scan_lane(mnamer, lane_dir, config):
@@ -380,6 +381,7 @@ def parse_selection(ans, n):
     """
     if ans is None or ans in ("", "n"):
         return ("decline", None)
+    # "c" (confirm) is an unadvertised alias since it left the prompt.
     if ans in ("y", "c"):
         return ("all", None)
     if ans == "s":
@@ -387,7 +389,7 @@ def parse_selection(ans, n):
     s = ans.strip()
     m = _ROW_SEL_RE.match(s)
     if not m:
-        return ("error", "invalid selection — use y, c, s, N, or row numbers like 1,2-4 or -3")
+        return ("error", "invalid selection — use y, s, N, or row numbers like 1,2-4 or -3")
     exclude = m.group(1) == "-"
     body = s[1:] if exclude else s
     picked = set()
@@ -426,15 +428,17 @@ def show_overview(rows, config, ui, no_prompt):
         box.section("confirmed", ui.green, f"CONFIRMED ({len(confirmed)}) — provider match")
         for i, r in enumerate(confirmed, 1):
             rel = lib_rel(r["destination"], roots) if r.get("destination") else ""
-            box.row(
-                f"{i}) {r['basename']} → {rel}",
-                last=(i == len(confirmed)),
-            )
+            # Two lines: Box.flush cuts long rows in the middle, which hid
+            # the start of the destination behind a long source name.
+            box.row(f"{i}) {r['basename']}", last=(i == len(confirmed)))
+            box.sub(rel)
     if collision:
         box.section("collision", ui.red, f"COLLISION ({len(collision)}) — destination exists, kept as-is")
         for i, r in enumerate(collision):
-            why = f" ({r['reason']})" if r.get("reason") else ""
-            box.row(f"{r['basename']}{why}", last=(i == len(collision) - 1))
+            # The reason gets its own line: next to a long scene name the
+            # box cuts the middle, and that is where the sizes sit.
+            box.row(r["basename"], last=(i == len(collision) - 1))
+            box.sub(r["reason"] or "")
     if skipped:
         box.section("nomatch", ui.dim, f"SKIPPED ({len(skipped)})")
         for i, r in enumerate(skipped):
@@ -460,8 +464,8 @@ def show_overview(rows, config, ui, no_prompt):
     if confirmed:
         while True:
             ans = box.ask(
-                f"import these {len(confirmed)} confirmed files? [y / c / s / N / <rows>]",
-                short=f"import {len(confirmed)} confirmed? [y/c/s/N/rows]",
+                f"import these {len(confirmed)} confirmed files? [y / s / N / <rows>]",
+                short=f"import {len(confirmed)} confirmed? [y/s/N/rows]",
             )
             kind, val = parse_selection(ans, len(confirmed))
             if kind == "error":
@@ -507,42 +511,6 @@ def move_confirmed(confirmed, lane_dir, ui, ignore_patterns=()):
     return moved, failed
 
 
-def _number_layout(stem):
-    """(matches, template) for the standalone numbers in a tag-stripped stem."""
-    matches = list(_NUM_RE.finditer(stem))
-    parts = []
-    prev = 0
-    for m in matches:
-        parts.append(stem[prev : m.start()])
-        parts.append("#")
-        prev = m.end()
-    parts.append(stem[prev:])
-    return matches, "".join(parts)
-
-
-def _pick_episode_slot(layouts):
-    """Index of the number slot that is the episode, or None if ambiguous.
-
-    layouts: [(matches, template)] for files sharing one template. One
-    number means no choice. With several, prefer the only slot whose value
-    differs between siblings (Die.3.Fragezeichen.05 -> the 05); no
-    variation falls back to the last slot, several varying slots is
-    ambiguous.
-    """
-    nslots = len(layouts[0][0])
-    if nslots == 0:
-        return None
-    if nslots == 1:
-        return 0
-    values = [[m.group(0) for m in matches] for matches, _template in layouts]
-    varying = [i for i in range(nslots) if len({v[i] for v in values}) > 1]
-    if len(varying) == 1:
-        return varying[0]
-    if varying:
-        return None
-    return nslots - 1
-
-
 def split_pickable(rows):
     """Split unmatched/crashed rows into (groups, manual).
 
@@ -558,7 +526,7 @@ def split_pickable(rows):
     pickable_videos = []
     wants = []  # src in row order; resolved below
     resolved = {}  # src -> (prefix, reason)
-    candidates = []  # (src, stem, matches, template)
+    candidates = []  # (src, stem)
 
     def add_group(prefix, src):
         pickable_videos.append(src)
@@ -599,27 +567,26 @@ def split_pickable(rows):
         # episode_stem drops tags after an episode number but masks them
         # otherwise, so "The.English.05" groups as "The.English", not "The".
         # The prefix is cut from the original stem at the match position.
-        matches, template = _number_layout(media_doer.episode_stem(stem))
+        matches, _template = media_doer.number_layout(media_doer.episode_stem(stem))
         if not matches:
-            manual.append((src, reason))
+            manual.append((src, reason or "no episode number in the name"))
             continue
-        candidates.append((src, stem, matches, template))
+        candidates.append((src, stem))
         wants.append(src)
 
-    by_template = {}
-    for cand in candidates:
-        by_template.setdefault(cand[3], []).append(cand)
-    for layout in by_template.values():
-        slot = _pick_episode_slot([(c[2], c[3]) for c in layout])
-        for src, stem, matches, _template in layout:
-            if slot is None:
-                resolved[src] = (None, "ambiguous numbering in the file name")
-                continue
-            prefix = stem[: matches[slot].start()].rstrip(" ._-")
-            resolved[src] = (
-                prefix,
-                None if prefix else "no series prefix — manual handling",
-            )
+    # The same slot picker the doer numbers by: the group the user picks a
+    # show for is exactly the one the doer then handles.
+    slots = media_doer.episode_slots([src for src, _stem in candidates])
+    for src, stem in candidates:
+        matches, slot = slots[src]
+        if slot is None:
+            resolved[src] = (None, "ambiguous numbering in the file name")
+            continue
+        prefix = stem[: matches[slot].start()].rstrip(" ._-")
+        resolved[src] = (
+            prefix,
+            None if prefix else "no series prefix — manual handling",
+        )
 
     for src in wants:
         prefix, reason = resolved[src]
@@ -646,13 +613,27 @@ def _picks_path():
 
 
 def load_picks():
-    """series key -> remembered TVMaze id (tolerant of a missing file)."""
+    """series key -> remembered pick {"id": int, "name": str}.
+
+    Tolerant of a missing file and of entries written before the name was
+    stored (a bare id).
+    """
     try:
         with open(_picks_path(), encoding="utf-8") as fh:
             data = json.load(fh)
-        return {str(k): int(v) for k, v in data.items()}
     except Exception:
         return {}
+    picks = {}
+    for key, value in data.items():
+        try:
+            picks[str(key)] = (
+                {"id": int(value["id"]), "name": str(value.get("name") or "")}
+                if isinstance(value, dict)
+                else {"id": int(value), "name": ""}
+            )
+        except (TypeError, ValueError, KeyError):
+            continue
+    return picks
 
 
 def save_picks(picks):
@@ -665,6 +646,25 @@ def save_picks(picks):
         os.replace(tmp, path)
     except OSError:
         pass
+
+
+def search_query(name):
+    """Search text for a file-name prefix: dots and underscores as spaces."""
+    return re.sub(r"[\s._-]+", " ", name).strip()
+
+
+def search_suggestions(name, limit=3):
+    """Spaced form first ("Peep Show" searches better than "Peep.Show"),
+    raw name fills the rest; de-duplicated by id."""
+    out, seen = [], set()
+    for query in dict.fromkeys((search_query(name), name)):
+        for s in media_provider.search_show(query, limit=limit):
+            if s["id"] not in seen:
+                seen.add(s["id"])
+                out.append(s)
+        if len(out) >= limit:
+            break
+    return out[:limit]
 
 
 def picker(groups, dest_root, episode_format, replace_after, ui):
@@ -685,7 +685,7 @@ def picker(groups, dest_root, episode_format, replace_after, ui):
 
         sugg = []
         try:
-            sugg = media_provider.search_show(name, limit=3)
+            sugg = search_suggestions(name, limit=3)
         except media_provider.ProviderError:
             card.plain("TVMaze unreachable — i = type an id, Enter = leave", ui.amber)
         else:
@@ -696,7 +696,8 @@ def picker(groups, dest_root, episode_format, replace_after, ui):
             else:
                 card.plain("no TVMaze suggestions", ui.dim)
         if remembered:
-            card.plain(f"remembered pick: {remembered} (Enter uses it)", ui.dim)
+            label = remembered["name"] or f"show {remembered['id']}"
+            card.plain(f"remembered pick: {label} [{remembered['id']}] (Enter uses it)", ui.dim)
 
         card.flush()
         show_id = None
@@ -718,7 +719,7 @@ def picker(groups, dest_root, episode_format, replace_after, ui):
             if ans is None or ans == "n":
                 break
             if ans == "":
-                show_id = remembered
+                show_id = remembered["id"] if remembered else None
                 break
             if ans == "q":
                 quit_all = True
@@ -752,7 +753,13 @@ def picker(groups, dest_root, episode_format, replace_after, ui):
         # time, while a partly imported series (some seasons answered n)
         # still keeps its pick.
         if rc == 0 and not all(os.path.exists(f) for f in files):
-            picks[grp["key"]] = int(show_id)
+            show_name = next((s["name"] for s in sugg if s["id"] == str(show_id)), "")
+            if not show_name:
+                try:
+                    show_name = (media_provider.get_show(show_id) or {}).get("name") or ""
+                except media_provider.ProviderError:
+                    show_name = ""
+            picks[grp["key"]] = {"id": int(show_id), "name": show_name}
             save_picks(picks)
 
     return worst_rc

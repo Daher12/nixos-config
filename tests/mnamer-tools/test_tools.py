@@ -131,12 +131,34 @@ class TestTools(unittest.TestCase):
         self.assertEqual(kwargs.get("stdin"), subprocess.DEVNULL)
         self.assertEqual(kwargs.get("timeout"), 900)
 
-    def test_o2_c_accepts(self):
+    def test_o2_c_is_an_unadvertised_alias(self):
         _touch(os.path.join(self.lane, "A.S01E01.mkv"))
         fake = fake_mnamer.FakeMnamer(verdicts={"A.S01E01.mkv": "matched"}, dest_dir=self.dest)
-        rc, _out, _err = self._run(fake, answers=["c"])
+        # ask() hands the prompt to input(); the harness mock swallows it, so
+        # capture the prompt argument directly.
+        prompts = []
+        answers = iter(["c"])
+
+        def fake_input(prompt=""):
+            prompts.append(prompt)
+            return next(answers)
+
+        argv = [
+            "--mnamer", "/bin/true", "--lane-dir", self.lane, "--config", self.cfg,
+            "--shows-dir", self.shows, "--episode-format", FMT, "--replace-after", "{}",
+            "--ascii",
+        ]
+        with mock.patch("subprocess.run", fake), mock.patch(
+            "builtins.input", fake_input
+        ), mock.patch(
+            "media_provider._http_json", canned_tvmaze.fake_http
+        ), redirect_stdout(io.StringIO()):
+            rc = mnamer_tools.main(argv)
         self.assertEqual(rc, 0)
         self.assertTrue(os.path.exists(os.path.join(self.dest, "A.S01E01.mkv")))
+        joined = "".join(prompts)
+        self.assertIn("[y / s / N / <rows>]", joined)
+        self.assertNotIn("y / c", joined)
 
     def test_o3_decline_and_eof(self):
         p = _touch(os.path.join(self.lane, "A.S01E01.mkv"))
@@ -399,12 +421,12 @@ class TestTools(unittest.TestCase):
         self.assertEqual(rc, 0)
         picks_file = os.path.join(self.state, "mnamer-tools", "picks.json")
         with open(picks_file, encoding="utf-8") as fh:
-            self.assertEqual(json.load(fh), {"yakari": 74191})
+            self.assertEqual(json.load(fh), {"yakari": {"id": 74191, "name": "Yakari"}})
 
         _touch(os.path.join(self.lane, "Yakari 02.avi"))
         rc2, out2, _err2 = self._run(fake, answers=["", "n", "y", "y"])
         self.assertEqual(rc2, 0)
-        self.assertIn("remembered pick: 74191", out2)
+        self.assertIn("remembered pick: Yakari [74191]", out2)
         self.assertTrue(
             os.path.exists(
                 os.path.join(self.shows, "Yakari/Season 02/Yakari - S02E01 - Title 2x01.avi")
@@ -424,15 +446,16 @@ class TestTools(unittest.TestCase):
         for i in (1, 2, 3):
             _touch(os.path.join(self.lane, f"Yakari {i:02d}.avi"))
         fake = fake_mnamer.FakeMnamer(dest_dir=self.dest)
-        # Season 1 declined, one file taken from season 2, the rest left.
+        # Season 1 declined, one file (a typed count) taken from season 2, the
+        # rest left — the typed count re-asks season 2, hence the extra "n".
         rc, _out, _err = self._run(
-            fake, answers=["1", "n", "1", "n", "n", "n", "y"]
+            fake, answers=["1", "n", "1", "n", "n", "n", "n", "y"]
         )
         self.assertEqual(rc, 0)
         self.assertTrue(os.path.exists(os.path.join(self.lane, "Yakari 03.avi")))
         picks_file = os.path.join(self.state, "mnamer-tools", "picks.json")
         with open(picks_file, encoding="utf-8") as fh:
-            self.assertEqual(json.load(fh), {"yakari": 74191})
+            self.assertEqual(json.load(fh), {"yakari": {"id": 74191, "name": "Yakari"}})
 
     def test_o12_subtitle_does_not_block_its_video(self):
         _touch(os.path.join(self.lane, "Show.S01E01.mkv"))
@@ -685,3 +708,87 @@ class TestTools(unittest.TestCase):
         self.assertEqual(ps("1, 2-3", 3), ("indices", {1, 2, 3}))
         for bad in ("0", "4", "3-1", "no", "1,,2"):
             self.assertEqual(ps(bad, 3)[0], "error", msg=f"expected error for {bad!r}")
+
+    def test_o16_overview_destination_gets_its_own_line(self):
+        name = "A.Very.Long.Show.Name.S01E01.German.WEBDL.1080p.x264.mkv"
+        _touch(os.path.join(self.lane, name))
+        fake = fake_mnamer.FakeMnamer(verdicts={name: "matched"}, dest_dir=self.dest)
+        with mock.patch.object(UI, "width", return_value=80):
+            rc, out, _err = self._run(fake, answers=["n"])
+        self.assertEqual(rc, 3)
+        # Box rows are frame-wrapped, so match the stripped row content: the
+        # numbered source row and its own destination sub-line.
+        rows = [ln.strip(" |") for ln in out.splitlines()]
+        self.assertIn("\\- 1) " + name, rows, out)
+        self.assertIn("\\-> " + name, rows, out)
+
+    def test_o17_search_asks_spaced_name_first_then_raw(self):
+        self.assertEqual(mnamer_tools.search_query("Peep.Show"), "Peep Show")
+        self.assertEqual(
+            mnamer_tools.search_query("Die_3_Fragezeichen-Staffel"), "Die 3 Fragezeichen Staffel"
+        )
+        asked = []
+
+        def http(url, params=None, headers=None, timeout=10):
+            if not url.endswith("/search/shows"):
+                return None
+            asked.append(params["q"])
+            shows = [
+                {"id": 1, "name": "Peep Show", "premiered": "2003-01-01"},
+                {"id": 2, "name": "Peep Show: Extra", "premiered": "2012-01-01"},
+            ]
+            if params["q"] == "Peep Show":
+                return [{"score": 9, "show": shows[0]}]
+            return [{"score": 5, "show": s} for s in shows]
+
+        with mock.patch("media_provider._http_json", http):
+            sugg = mnamer_tools.search_suggestions("Peep.Show", limit=3)
+        self.assertEqual(asked, ["Peep Show", "Peep.Show"])
+        self.assertEqual([s["id"] for s in sugg], ["1", "2"])
+
+    def test_o18_old_picks_file_with_bare_ids_still_loads(self):
+        picks_file = os.path.join(self.state, "mnamer-tools", "picks.json")
+        os.makedirs(os.path.dirname(picks_file))
+        with open(picks_file, "w", encoding="utf-8") as fh:
+            json.dump({"yakari": 74191, "broken": "abc"}, fh)
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": self.state}):
+            self.assertEqual(mnamer_tools.load_picks(), {"yakari": {"id": 74191, "name": ""}})
+
+    def test_o19_underscore_names_reach_the_picker(self):
+        _touch(os.path.join(self.lane, "Feuerwehrmann_Sam_05.mkv"))
+        fake = fake_mnamer.FakeMnamer(dest_dir=self.dest)
+        rc, out, _err = self._run(fake, answers=[""])
+        self.assertEqual(rc, 0)
+        self.assertIn('series "Feuerwehrmann_Sam"', out)
+        self.assertNotIn("(None)", out)
+
+    def test_o20_collision_reason_compares_sizes(self):
+        season = os.path.join(self.dest, "Show", "Season 01")
+        _touch(os.path.join(season, "Show - S01E01 - There.mkv"), b"x" * 3000)
+        lane_file = _touch(os.path.join(self.lane, "Show 01.mkv"), b"y" * 1000)
+        rows = [
+            {
+                "source": lane_file,
+                "media": "Episode",
+                "status": "matched",
+                "destination": os.path.join(season, "Show - S01E01 - Title.mkv"),
+                "basename": "Show 01.mkv",
+            }
+        ]
+        mnamer_tools._demote_duplicate_episodes(rows)
+        self.assertEqual(rows[0]["status"], "collision")
+        self.assertIn(
+            "already in the library (2.9 KB there vs 1000 B here: Show - S01E01 - There.mkv)",
+            rows[0]["reason"],
+        )
+
+    def test_o21_pick_is_remembered_when_a_row_was_blocked(self):
+        _touch(os.path.join(self.shows, "Yakari/Season 01/Yakari - S01E01 - Other cut.avi"))
+        for n in (1, 2):
+            _touch(os.path.join(self.lane, f"Yakari {n:02d}.avi"))
+        fake = fake_mnamer.FakeMnamer(dest_dir=self.dest)
+        rc, _out, _err = self._run(fake, answers=["1", "y", "y", "y"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(
+            os.path.exists(os.path.join(self.state, "mnamer-tools", "picks.json"))
+        )
