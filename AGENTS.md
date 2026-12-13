@@ -30,7 +30,7 @@ branch (and `dux-shell` for the DMS testbed) — don't resurrect it on main.
 - Module style: 4-attr function headers (`{ config, lib, pkgs, ... }:`), nixfmt formatting, option-based feature toggles: NixOS side `features.*` (opt-in), `core.*`, `hardware.*`, `roles.*`; home-manager side top-level namespaces (`browsers.*`, `desktop.*`, `programs.terminal`, `opencode`, `custom.*`).
 - Impermanence is in use: user state must be explicitly persisted via `home.persistence."/persist"` or `environment.persistence."/persist/system"`. If you add a program that writes state to `$HOME`, add the corresponding persistence entries.
 - Secrets never go into plain files — use sops-nix (`secrets/`, `.sops.yaml`). Never commit plaintext keys; `api.key`-style files must stay out of commits.
-- Package overrides that fix runtime issues should carry a comment explaining why (see the opencode `LD_LIBRARY_PATH` wrap in `home/opencode.nix`).
+- Package overrides that fix runtime issues should carry a comment explaining why (see the `niri-session` patch in `modules/features/desktop-niri.nix` — a `symlinkJoin` postBuild, with the comment explaining why it is not `overrideAttrs`).
 
 ## House rules
 
