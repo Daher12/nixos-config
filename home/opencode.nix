@@ -22,7 +22,7 @@ in
     custom.mikrotikMcp.enable = lib.mkEnableOption "MikroTik MCP server (mikromcp)";
 
     # windows-mcp: remote SSE server running INSIDE the windows11 VM
-    # (libvirt NAT, 192.168.122.139). Only meaningful where that VM exists;
+    # (libvirt NAT, 192.168.122.50). Only meaningful where that VM exists;
     # the server must be started in the guest and dies with the VM.
     custom.windowsMcp.enable = lib.mkEnableOption "Windows 11 VM MCP server (remote SSE)";
   };
@@ -243,7 +243,7 @@ in
             # windows11 VM on the libvirt NAT bridge; server runs in the
             # guest (`windows-mcp serve --transport sse --host 0.0.0.0
             # --port 8000 --allow-insecure-remote`) and dies with the VM.
-            url = "http://192.168.122.139:8000/sse";
+            url = "http://192.168.122.50:8000/sse";
             # opencode v2 connects to every non-disabled remote server at
             # startup, so a shut-off VM meant a connect-error banner on
             # every launch. v2 has no conditional loading (the old command

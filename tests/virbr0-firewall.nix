@@ -95,17 +95,9 @@ in
           };
 
           # The unit under test is the input policy — no libvirt/qemu in
-          # the closure, and its network-ensure unit stays idle. The
-          # module still sets users.users.qemu-libvirtd.extraGroups,
-          # which creates a partial user entry — complete it the way
-          # nixpkgs' libvirtd module otherwise would.
+          # the closure, and its network-ensure unit stays idle.
           virtualisation.libvirtd.enable = lib.mkForce false;
           systemd.services.libvirt-default-network.wantedBy = lib.mkForce [ ];
-          users.users.qemu-libvirtd = {
-            isSystemUser = true;
-            group = "qemu-libvirtd";
-          };
-          users.groups.qemu-libvirtd = { };
 
           networking = {
             useNetworkd = true;

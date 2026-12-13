@@ -25,7 +25,7 @@
   # MikroTik MCP (mikromcp): disabled on yoga (the RouterOS sessions live
   # elsewhere) — flip to true to enable the opencode MCP server (keeps
   # ~/.mikromcp data persisted either way).
-  # windows-mcp runs inside the windows11 VM (192.168.122.139, NAT bridge);
+  # windows-mcp runs inside the windows11 VM (192.168.122.50, NAT bridge);
   # the opencode MCP entry only works while the VM and its server are up.
   home-manager.users.${mainUser}.custom = {
     mikrotikMcp.enable = false;
@@ -248,13 +248,14 @@
       enable = true;
       guests = {
         # Domain XML is manual virt-manager state. Fresh 26H2 install
-        # (2026-10-02), renamed into the old identity — MAC/IP inherited
-        # so the launcher and the SSH/mcp wiring (.139) carried over.
+        # (2026-10-02), renamed into the old identity — MAC inherited.
+        # IP moved from .139 to .50 on 2026-12-11 to sit outside the DHCP
+        # pool (the module enforces 2-99 for reservations).
         # Before risky guest updates (iTunes & co):
         # virsh snapshot-create-as windows11 <label>
         windows11 = {
           desktopName = "Windows 11";
-          ip = "192.168.122.139";
+          ip = "192.168.122.50";
           mac = "52:54:00:03:b9:49";
         };
       };

@@ -9,7 +9,8 @@
 let
   cfg = config.features.virtualization;
 
-  hostnameLabel = lib.types.strMatching "[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?";
+  # RFC 1123 label: 1-63 chars, alphanumeric at both ends.
+  hostnameLabel = lib.types.strMatching "[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?";
 
   ipv4Octet = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])";
   ipv4Address = lib.types.strMatching "${ipv4Octet}([.]${ipv4Octet}){3}";
@@ -34,9 +35,10 @@ in
       default = false;
       description = ''
         Expose the upstream virtio-win driver ISO (~700 MB in the system
-        closure) as /var/lib/libvirt/images/virtio-win.iso for Windows
+        closure) as /var/lib/libvirt/images/virtio-win-nix.iso for Windows
         guests. Attach it as a CDROM during Windows installation so setup
-        can load the virtio storage/network drivers.
+        can load the virtio storage/network drivers. The -nix suffix keeps
+        the cleanup rule from deleting a manually downloaded ISO.
       '';
     };
 
@@ -86,7 +88,7 @@ in
                   default = null;
                   description = ''
                     Optional fixed guest IPv4 address inside 192.168.122.0/24.
-                    Recommended addresses are 192.168.122.2 through 192.168.122.99,
+                    Allowed addresses are 192.168.122.2 through 192.168.122.99,
                     outside the dynamic DHCP range. Leave null for dynamic DHCP.
                   '';
                 };
@@ -148,19 +150,24 @@ in
             # to ACL the usb node for the user). Pin it via the upstream env
             # override so USB redirection survives launchers that hand us a
             # minimal PATH (the retired lucid dock did — 2026-10-01 EPERM fix).
-            export SPICE_USB_ACL_BINARY="/run/wrappers/bin/spice-client-glib-usb-acl-helper"
+            ${lib.optionalString cfg.spiceUSBRedirection ''
+              export SPICE_USB_ACL_BINARY="/run/wrappers/bin/spice-client-glib-usb-acl-helper"
+            ''}
 
             if ! $virsh dominfo "${guest.name}" >/dev/null 2>&1; then
               echo "VM '${guest.name}' not found. Define it in virt-manager first." >&2
               exit 1
             fi
 
-            state=$($virsh domstate "${guest.name}" 2>/dev/null | tr -d '[:space:]')
+            state=$($virsh domstate "${guest.name}" 2>/dev/null | ${pkgs.coreutils}/bin/tr -d '[:space:]')
 
             case "$state" in
               running) ;;
               paused)
                 $virsh resume "${guest.name}"
+                ;;
+              pmsuspended)
+                $virsh dompmwakeup "${guest.name}"
                 ;;
               *)
                 echo "Starting ${guest.name}..."
@@ -253,7 +260,7 @@ in
             imageFsType != "btrfs"
             || lib.elem "discard=async" (imageFs.options or [ ])
             || config.services.fstrim.enable;
-          message = "features.virtualization: btrfs +C flag requires either discard=async or periodic fstrim for proper TRIM";
+          message = "features.virtualization: images on btrfs need discard=async or periodic fstrim so guest TRIM can reclaim space";
         }
         {
           assertion = isUnique guestNames;
@@ -279,6 +286,23 @@ in
               ]
           ) guestList;
           message = "features.virtualization: fixed guest IP addresses must be inside 192.168.122.0/24";
+        }
+        {
+          assertion = lib.all (
+            guest:
+            guest.ip == null
+            || (
+              let
+                lastOctet = lib.toInt (lib.last (lib.splitString "." guest.ip));
+              in
+              lastOctet >= 2 && lastOctet <= 99
+            )
+          ) guestList;
+          message = "features.virtualization: guest.ip last octet must be 2-99 (outside the DHCP pool)";
+        }
+        {
+          assertion = lib.all (guest: guest.ip == null || guest.mac != null) guestList;
+          message = "features.virtualization: guest.ip requires guest.mac (a DHCP reservation needs both)";
         }
       ];
 
@@ -324,7 +348,6 @@ in
         ++ guestPackages
         ++ lib.optionals cfg.spiceUSBRedirection [
           usbredir
-          spice-gtk
         ];
 
       environment.variables.LIBVIRT_DEFAULT_URI = "qemu:///system";
@@ -353,11 +376,9 @@ in
         "kvm"
       ];
 
-      users.users.qemu-libvirtd.extraGroups = lib.mkAfter [
-        "libvirtd"
-        "kvm"
-        "input" # Unix permissions for evdev passthrough; libvirt's cgroup device filter must also allow the device
-      ];
+      # qemu-libvirtd is already in kvm/libvirtd via the NixOS libvirtd
+      # module. Do not add "input" unless evdev passthrough is actually used:
+      # it would give the VM read access to the host keyboard.
 
       services.udev.extraRules = ''
         KERNEL=="kvm", GROUP="kvm", MODE="0660"
@@ -379,18 +400,23 @@ in
         tmpfiles.rules = [
           "d /var/lib/libvirt/images 0775 root libvirtd - -"
         ]
+        # +C only applies to files created after the attribute is set: existing
+        # qcow2 images stay COW until they are recreated.
         ++ lib.optionals (imageFsType == "btrfs") [
           "h /var/lib/libvirt/images - - - - +C"
         ]
         ++ lib.optionals cfg.virtioWinIso [
-          "L+ /var/lib/libvirt/images/virtio-win.iso - - - - ${virtioWinIsoSrc}"
+          "L+ /var/lib/libvirt/images/virtio-win-nix.iso - - - - ${virtioWinIsoSrc}"
         ]
         ++ lib.optionals (!cfg.virtioWinIso) [
-          "r /var/lib/libvirt/images/virtio-win.iso - - - -"
+          "r /var/lib/libvirt/images/virtio-win-nix.iso - - - -"
         ];
 
         services.libvirtd.serviceConfig.LimitMEMLOCK = "infinity";
 
+        # The default network is owned by this unit: manual edits made in
+        # virt-manager are reverted by the drift check (15 min after boot,
+        # then every 6 h). Put customizations in defaultNetworkXml instead.
         services.libvirt-default-network = {
           description = "Ensure libvirt default network exists and is active";
           after = [ "libvirtd.socket" ];
@@ -426,7 +452,7 @@ in
                 if ! printf '%s\n' "$networks" | grep -qx default; then
                   ${virsh} net-define ${defaultNetworkXml}
                 else
-                  if ! raw_current_xml=$(${virsh} net-dumpxml default 2>/dev/null); then
+                  if ! raw_current_xml=$(${virsh} net-dumpxml --inactive default 2>/dev/null); then
                     echo "libvirt-default-network: cannot read current XML; not redefining blindly" >&2
                     exit 1
                   fi
@@ -437,19 +463,20 @@ in
                   fi
 
                   if [ "$current_xml" != "$new_xml" ]; then
-                    if running_domains=$(${virsh} list --state-running --name); then
-                      if [ -n "$running_domains" ]; then
-                        # Destroying the network would unplug running guests'
-                        # NICs without re-attaching them. Defer the redefine to
-                        # the next run instead (next boot / unit restart).
-                        echo "libvirt-default-network: XML drift detected, but domains are running — deferring redefine" >&2
+                    if active_domains=$(${virsh} list --name); then
+                      if [ -n "$active_domains" ]; then
+                        # Destroying the network would unplug active guests'
+                        # NICs (running or paused) without re-attaching them.
+                        # Defer the redefine to the next run instead (next
+                        # boot / unit restart).
+                        echo "libvirt-default-network: XML drift detected, but domains are active — deferring redefine" >&2
                       else
                         ${virsh} net-destroy default 2>/dev/null || true
                         ${virsh} net-undefine default 2>/dev/null || true
                         ${virsh} net-define ${defaultNetworkXml}
                       fi
                     else
-                      echo "libvirt-default-network: cannot list running domains; not redefining blindly" >&2
+                      echo "libvirt-default-network: cannot list active domains; not redefining blindly" >&2
                       exit 1
                     fi
                   fi
