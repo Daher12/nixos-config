@@ -16,18 +16,22 @@ let
       icon = "play-circle";
       title = "Jellyfin";
       description = "Legacy media server (pinned)";
+      # healthEndpoint = the landing card's status-dot probe (main vhost).
+      healthEndpoint = "/jellyfin/health";
     };
     audiobookshelf = {
       port = config.roles.media.ports.audiobookshelf;
       icon = "headphones";
       title = "Audiobookshelf";
       description = "Audiobooks and Podcast library";
+      healthEndpoint = "/audiobookshelf/ping";
     };
     grafana = {
       port = config.roles.media.ports.grafana;
       icon = "bar-chart";
       title = "Grafana";
       description = "System monitoring and metrics";
+      healthEndpoint = "/grafana/api/health";
     };
   };
 
@@ -42,6 +46,8 @@ let
       title = "Silo";
       description = "Media streaming: Movies, TV, and Kids";
       url = "https://${config.networking.hostName}.tail6db26.ts.net:${toString config.roles.media.ports.siloHttps}/";
+      # Ready endpoint exposed under the main vhost (see /silo-health).
+      healthEndpoint = "/silo-health";
     };
   };
 
@@ -66,7 +72,12 @@ let
         in
         {
           inherit name;
-          inherit (cfg) icon title description;
+          inherit (cfg)
+            icon
+            title
+            description
+            healthEndpoint
+            ;
           url = cfg.url or "/${name}/";
         }
       ) servicesOrder

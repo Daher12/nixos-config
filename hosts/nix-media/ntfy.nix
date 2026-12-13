@@ -24,42 +24,70 @@ let
     "nixos-upgrade"
   ];
 
-  ntfySend = pkgs.writeShellScriptBin "ntfy-send" ''
-    set -euo pipefail
+  ntfySend = pkgs.writeShellApplication {
+    name = "ntfy-send";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.util-linux
+    ];
+    text = ''
+      # First READABLE rendering wins: user-run pushes (aria's batch note)
+      # can only read the user-owned copy, root-run services prefer theirs.
+      SECRET_PATH=""
+      for p in "${config.sops.secrets."ntfy_topic_user".path}" "${
+        config.sops.secrets.${secretName}.path
+      }"; do
+        if [ -r "$p" ]; then SECRET_PATH="$p"; break; fi
+      done
+      if [ -z "$SECRET_PATH" ]; then
+        logger -t ntfy-send "Warning: Secret ${secretName} not found or unreadable. Skipping notification."
+        exit 0
+      fi
 
-    # First READABLE rendering wins: user-run pushes (aria's batch note)
-    # can only read the user-owned copy, root-run services prefer theirs.
-    SECRET_PATH=""
-    for p in "${config.sops.secrets."ntfy_topic_user".path}" "${
-      config.sops.secrets.${secretName}.path
-    }"; do
-      if [ -r "$p" ]; then SECRET_PATH="$p"; break; fi
-    done
-    if [ -z "$SECRET_PATH" ]; then
-      ${pkgs.util-linux}/bin/logger -t ntfy-send "Warning: Secret ${secretName} not found or unreadable. Skipping notification."
-      exit 0
-    fi
+      # CR too: the secret file could pick up a Windows editor's CRLF.
+      NTFY_TOPIC=$(tr -d '\r\n' < "$SECRET_PATH")
+      PRIORITY="''${1:-default}"
+      # Header args must not carry newlines (curl would split one -H value
+      # into two headers); CR/LF are replaced with spaces instead.
+      TAGS="''${2:-}"
+      TAGS="''${TAGS//[$'\r\n']/ }"
+      TITLE="''${3:-Notification}"
+      TITLE="''${TITLE//[$'\r\n']/ }"
+      MESSAGE="''${4:-}"
 
-    NTFY_TOPIC=$(tr -d '\n' < "$SECRET_PATH")
-    PRIORITY="''${1:-default}"
-    TAGS="''${2:-}"
-    TITLE="''${3:-Notification}"
-    MESSAGE="''${4:-}"
-
-    ${pkgs.curl}/bin/curl -sf --connect-timeout 5 --max-time 10 --retry 2 --retry-delay 5 \
-      -H "Title: $TITLE" \
-      -H "Priority: $PRIORITY" \
-      -H "Tags: $TAGS" \
-      --data-raw "$MESSAGE" \
-      "${ntfyServer}/$NTFY_TOPIC" \
-      || ${pkgs.util-linux}/bin/logger -t ntfy-send "Failed to send: $TITLE"
-  '';
+      # The topic never appears on the command line (readable via `ps`):
+      # the URL is fed to curl through its config on stdin instead.
+      printf 'url = "%s/%s"\n' "${ntfyServer}" "$NTFY_TOPIC" |
+        curl -sf --connect-timeout 5 --max-time 10 \
+          --retry 5 --retry-delay 5 --retry-all-errors \
+          -H "Title: $TITLE" \
+          -H "Priority: $PRIORITY" \
+          -H "Tags: $TAGS" \
+          --data-raw "$MESSAGE" \
+          --config - ||
+        logger -t ntfy-send "Failed to send: $TITLE"
+    '';
+  };
 
   smartdNotify = pkgs.writeShellScript "smartd-ntfy" ''
     ${ntfySend}/bin/ntfy-send urgent warning,hard_drive \
       "Disk Error: $SMARTD_DEVICE" \
       "SMART error on ${hostname}: $SMARTD_MESSAGE"
   '';
+
+  # Shared sandbox for the three root-run notification units; monitoring.nix
+  # keeps the alertmanager-ntfy-bridge on the same set.
+  hardening = {
+    NoNewPrivileges = true;
+    PrivateTmp = true;
+    ProtectSystem = "strict";
+    ProtectHome = "read-only";
+    ProtectKernelTunables = true;
+    ProtectKernelModules = true;
+    ProtectControlGroups = true;
+    RestrictSUIDSGID = true;
+  };
 in
 {
   sops.secrets.${secretName} = {
@@ -90,12 +118,8 @@ in
       // {
         "ntfy-failure@" = {
           description = "Notify on %i failure";
-          serviceConfig = {
+          serviceConfig = hardening // {
             Type = "oneshot";
-            NoNewPrivileges = true;
-            PrivateTmp = true;
-            ProtectSystem = "strict";
-            ProtectHome = "read-only";
             ExecStart =
               let
                 # Wrapper that waits for transient failures to settle before notifying.
@@ -134,13 +158,9 @@ in
           # before any multi-user service.
           after = [ "network-online.target" ];
           wants = [ "network-online.target" ];
-          serviceConfig = {
+          serviceConfig = hardening // {
             Type = "oneshot";
             RemainAfterExit = true;
-            NoNewPrivileges = true;
-            PrivateTmp = true;
-            ProtectSystem = "strict";
-            ProtectHome = "read-only";
           };
           script = ''
             ${ntfySend}/bin/ntfy-send default computer,white_check_mark \
@@ -156,12 +176,8 @@ in
         ntfy-heartbeat = {
           description = "Daily alive ping via ntfy";
           path = [ pkgs.coreutils ];
-          serviceConfig = {
+          serviceConfig = hardening // {
             Type = "oneshot";
-            NoNewPrivileges = true;
-            PrivateTmp = true;
-            ProtectSystem = "strict";
-            ProtectHome = "read-only";
           };
           script = ''
             ${ntfySend}/bin/ntfy-send min heartbeat \
@@ -174,7 +190,8 @@ in
     timers.ntfy-heartbeat = {
       wantedBy = [ "timers.target" ];
       timerConfig = {
-        OnCalendar = "daily";
+        OnCalendar = "*-*-* 09:00:00";
+        RandomizedDelaySec = "15m";
         Persistent = true;
       };
     };

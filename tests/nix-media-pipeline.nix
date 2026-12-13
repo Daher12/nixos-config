@@ -123,9 +123,9 @@ in
       ).strip()
       assert refresh_on_failure == "ntfy-failure@docker-image-refresh.service", \
           f"docker-image-refresh OnFailure mis-wired: {refresh_on_failure!r}"
-      # Dead-man's switch: daily heartbeat timer exists.
+      # Dead-man's switch: daily 09:00 heartbeat timer exists.
       heartbeat_timer = server.succeed("systemctl cat ntfy-heartbeat.timer")
-      assert "OnCalendar=daily" in heartbeat_timer, "heartbeat timer calendar wrong"
+      assert "OnCalendar=*-*-* 09:00:00" in heartbeat_timer, "heartbeat timer calendar wrong"
 
       # The upgrade-failed guard lives in the generated script, not the
       # unit file — systemctl show prints ExecStart as "{ path=...; ... }".
@@ -391,6 +391,27 @@ in
       assert after > before, \
           f"ntfy bridge did not run (secret-absent branch): {bridge!r}"
       print("ntfy OnFailure bridge: OK")
+
+      # --- ntfy-send secret-present path --------------------------------
+      # Everything above only exercises the secret-absent skip branch,
+      # which exits before the argument plumbing. Regression: a missing
+      # assignment made this die with "TAGS: unbound variable" under
+      # set -u BEFORE curl — invisible to the skip-branch checks and to
+      # shellcheck (which treats all-caps names as env vars).
+      #
+      # Hermetic send probe: a dead https_proxy makes curl fail instantly
+      # without leaving the VM; the "Failed to send" logger line (bearing
+      # the $3 title) only appears when the script got PAST the secret
+      # lookup and the TAGS/TITLE assignments. PATH-shimming curl cannot
+      # work here: writeShellApplication pins its runtimeInputs ahead of
+      # the inherited PATH. The retries cost ~25s (5 x 5s delay).
+      server.succeed("mkdir -p /run/secrets && echo test-topic > /run/secrets/ntfy_topic_user")
+      server.succeed("https_proxy=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 "
+                     + "ntfy-send warning 'a,b' 'Title here' 'Body text'")
+      failures = server.succeed("journalctl -t ntfy-send --no-pager | grep -c 'Failed to send: Title here' || true").strip()
+      assert int(failures or 0) >= 1, \
+          "secret-present run died before curl (or failure line missing)"
+      print("ntfy-send secret-present path: OK")
     '';
   };
 }

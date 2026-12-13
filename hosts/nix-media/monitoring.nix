@@ -360,6 +360,10 @@ in
             PrivateTmp = true;
             ProtectSystem = "strict";
             ProtectHome = "read-only";
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectControlGroups = true;
+            RestrictSUIDSGID = true;
             LoadCredential = [ "ntfy_url:${config.sops.secrets.ntfy_url.path}" ];
             ExecStart = "${bridgeScript}";
           };

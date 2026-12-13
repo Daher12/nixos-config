@@ -3,9 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
   <title>Nix Media Server</title>
   <style>
     :root {
+      color-scheme: light dark;
       --bg: #f1f5f9;
       --card-bg: #ffffff;
       --card-border: #e2e8f0;
@@ -78,7 +80,6 @@
       padding: 1.75rem;
       text-decoration: none;
       box-shadow: var(--shadow);
-      transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
       display: flex;
       flex-direction: column;
       position: relative;
@@ -91,14 +92,15 @@
       height: 3px;
       background: var(--accent);
       opacity: 0;
-      transition: opacity 0.15s ease;
     }
-    .service-card:hover {
+    .service-card:hover,
+    .service-card:focus-visible {
       transform: translateY(-2px);
       box-shadow: var(--shadow-hover);
       border-color: var(--accent);
     }
-    .service-card:hover::before { opacity: 1; }
+    .service-card:hover::before,
+    .service-card:focus-visible::before { opacity: 1; }
     .service-icon {
       font-size: 28px;
       margin-bottom: 1rem;
@@ -139,7 +141,6 @@
     }
     .status-checking .status-dot {
       background: var(--checking);
-      animation: pulse 1.2s ease-in-out infinite;
     }
     .status-online .status-text { color: var(--online); }
     .status-offline .status-text { color: var(--offline); }
@@ -147,6 +148,11 @@
     @keyframes pulse {
       0%, 100% { opacity: 1; transform: scale(1); }
       50% { opacity: 0.4; transform: scale(1.8); }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .service-card { transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease; }
+      .service-card::before { transition: opacity 0.15s ease; }
+      .status-checking .status-dot { animation: pulse 1.2s ease-in-out infinite; }
     }
     .footer {
       text-align: center;
@@ -159,15 +165,13 @@
 </head>
 <body>
   <div class="container">
-    <div class="header">
-      <div class="header-icon"></div>
+    <header class="header">
+      <div class="header-icon" aria-hidden="true">⚡</div>
       <h1>Nix Media Server</h1>
       <p class="subtitle">Self-hosted ecosystem</p>
-    </div>
-    <div class="services-grid" id="services"></div>
-    <div class="footer">
-      <span id="year"></span>
-    </div>
+    </header>
+    <main class="services-grid" id="services"></main>
+    <footer class="footer"><span id="year"></span></footer>
   </div>
   <script>
     const services = @servicesJson@;
@@ -185,55 +189,56 @@
       silo: '/silo-health'
     };
 
-    function checkHealth(name, statusEl) {
-      const endpoint = healthEndpoints[name];
+    function setStatus(el, state, label) {
+      const text = el.querySelector('.status-text');
+      // Skip no-op DOM writes: the 30s re-check would otherwise churn
+      // every card (and re-announce via aria-live) even when unchanged.
+      if (text.textContent === label) return;
+      el.className = `service-status status-${state}`;
+      text.textContent = label;
+    }
+
+    function checkHealth(endpoint, el) {
       if (!endpoint) {
-        statusEl.className = 'service-status status-offline';
-        statusEl.querySelector('.status-text').textContent = 'Unknown';
+        setStatus(el, 'offline', 'Unknown');
         return;
       }
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000);
-      fetch(endpoint, { signal: controller.signal, cache: 'no-cache' })
-        .then(res => {
-          clearTimeout(timeout);
-          if (res.ok) {
-            statusEl.className = 'service-status status-online';
-            statusEl.querySelector('.status-text').textContent = 'Online';
-          } else {
-            statusEl.className = 'service-status status-offline';
-            statusEl.querySelector('.status-text').textContent = 'Offline';
-          }
-        })
-        .catch(() => {
-          clearTimeout(timeout);
-          statusEl.className = 'service-status status-offline';
-          statusEl.querySelector('.status-text').textContent = 'Offline';
-        });
+      fetch(endpoint, { signal: AbortSignal.timeout(5000), cache: 'no-store' })
+        .then(res => setStatus(el, res.ok ? 'online' : 'offline', res.ok ? 'Online' : 'Offline'))
+        .catch(() => setStatus(el, 'offline', 'Offline'));
     }
 
     const grid = document.getElementById('services');
-    services.forEach(svc => {
+    const checks = services.map(svc => {
       const card = document.createElement('a');
       card.className = 'service-card';
       card.href = svc.url;
-      const iconHtml = icons[svc.icon] || icons['bar-chart'];
       card.innerHTML = `
-        <div class="service-icon" style="color: var(--accent)">${iconHtml}</div>
-        <h2 class="service-title">${svc.title}</h2>
-        <p class="service-description">${svc.description}</p>
-        <div class="service-status status-checking">
+        <div class="service-icon" style="color: var(--accent)" aria-hidden="true">${icons[svc.icon] || icons['bar-chart']}</div>
+        <h2 class="service-title"></h2>
+        <p class="service-description"></p>
+        <div class="service-status status-checking" aria-live="polite">
           <span class="status-dot"></span>
           <span class="status-text">Checking</span>
         </div>
       `;
-      const statusEl = card.querySelector('.service-status');
-      checkHealth(svc.name, statusEl);
+      // title/description via textContent, never HTML interpolation.
+      card.querySelector('.service-title').textContent = svc.title;
+      card.querySelector('.service-description').textContent = svc.description;
       grid.appendChild(card);
+      return [svc.healthEndpoint || healthEndpoints[svc.name], card.querySelector('.service-status')];
     });
 
+    function refresh() {
+      if (document.visibilityState === 'visible') {
+        checks.forEach(([endpoint, el]) => checkHealth(endpoint, el));
+      }
+    }
+
+    checks.forEach(([endpoint, el]) => checkHealth(endpoint, el));
+    setInterval(refresh, 30000);
+    document.addEventListener('visibilitychange', refresh);
     document.getElementById('year').textContent = new Date().getFullYear();
-    document.querySelector('.header-icon').textContent = '⚡';
   </script>
 </body>
 </html>
