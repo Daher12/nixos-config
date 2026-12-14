@@ -49,7 +49,7 @@ Design principles, visible throughout the repo:
 
 | Host | Hardware | Role | Highlights |
 |------|----------|------|------------|
-| **yoga** | Lenovo Yoga 7 Slim Gen 8 (AMD Ryzen) | Primary laptop | niri + Noctalia (`.#yoga`) or GNOME 50 (`.#yoga-gnome`) · Secure Boot (Lanzaboote) · LUKS + Btrfs impermanence · Windows 11 VM · ZRAM |
+| **yoga** | Lenovo Yoga 7 Slim Gen 8 (AMD Ryzen) | Primary laptop | niri + Noctalia (`.#yoga`) or GNOME 50 (`.#yoga-gnome`) · Secure Boot (Lanzaboote) · LUKS + Btrfs impermanence · Windows 11 VM · zswap + 16G swapfile |
 | **latitude** | Dell Latitude E7450 (Intel) | Legacy laptop | GNOME · TLP · Disko (LUKS + ext4) · opencode |
 | **nix-media** | Intel N100 Mini PC | Headless media server | Silo · Jellyfin (pinned fallback) · Audiobookshelf · Prometheus/Grafana · Caddy · NFS · Docker |
 
