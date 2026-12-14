@@ -171,6 +171,7 @@ cmd_suggest() {
         run[zram-heal]=1
         run[yoga-s2h-logic]=1
         ;;
+      modules/features/zswap.nix) run[yoga-s2h-logic]=1 ;;
       hosts/yoga/yoga-s2h.nix) run[yoga-s2h-logic]=1 ;;
       modules/roles/media.nix | hosts/nix-media/maintenance.nix | hosts/nix-media/ntfy.nix | hosts/nix-media/docker.nix)
         run[nix-media-upgrade-pipeline]=1

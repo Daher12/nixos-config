@@ -68,19 +68,20 @@
   #                 DECISION_FILE marker keeps hook-external callers out
   #                 (a manual `systemctl hibernate` never enters this
   #                 script, so there is nobody to second-guess).
-  #   pre hibernate stamp uptime+epoch for abort detection, then swap
-  #                 zram out to the disk swapfile so those pages are
-  #                 neither in the image nor competing for free RAM
-  #                 (without this, hibernate dies with -ENOMEM above
-  #                 ~9.5G use — kernel log 2026-09-03). Best-effort: on
-  #                 swapoff failure, hibernate anyway.
-  #   post hibernate re-create zram via systemd-zram-setup@zram0.service
-  #                 (covers resume AND aborted attempts; the pre-phase
-  #                 swapoff leaves the device at disksize 0, so a plain
-  #                 swapon cannot work; a resume race that leaves the
-  #                 device initialized-but-not-swapped is handled by
-  #                 reset + start, see post:hibernate), classify the
-  #                 outcome (real resume ⇒
+  #   pre hibernate stamp uptime+epoch for abort detection, then disable
+  #                 zswap so swapped-out pages stop landing in the
+  #                 compressed pool (they go straight to the disk
+  #                 swapfile). Pool pages already stored stay — fault-back
+  #                 is the only drain short of swapoff, which the resume
+  #                 swapfile cannot take — so a big pool still inflates the
+  #                 image and holds its swapfile slots (heavy-session
+  #                 envelope: REPO_OVERVIEW). Best-effort: on a write
+  #                 failure, hibernate anyway.
+  #   post hibernate re-enable zswap (unconditional — covers resume AND
+  #                 aborted attempts; there is no device to re-create, so
+  #                 the old zram dance's failure modes — EBUSY, ENOENT,
+  #                 the resume race — have no zswap equivalent), classify
+  #                 the outcome (real resume ⇒
   #                 BOOTTIME−MONOTONIC divergence grew by the off-time,
   #                 logged as "cycle completed"; in-place abort ⇒
   #                 divergence unchanged + uptime growth > 30s — see
@@ -122,6 +123,7 @@
     HIBSTATE_FILE=/run/yoga-s2h-hibstate
     DECISION_FILE=/run/yoga-s2h-decision
     GUARD_FILE=/run/yoga-s2h-acguard
+    ATTEMPT_FILE=/run/yoga-s2h-attempt
     DELAY=7200 # suspend phase before hibernate (seconds; math in the header)
     # AC-loss guard: a suspend that starts on AC arms no hibernate timer —
     # and NOTHING wakes the machine when the power goes away mid-sleep
@@ -322,7 +324,7 @@
           log "rebooting after deep-aborted hibernate (amdgpu was suspended+unwound)"
           systemctl reboot
         else
-          log "re-suspending after aborted hibernate (hibernate retry in 2h) $(power_state)"
+          log "re-suspending after aborted/refused hibernate (hibernate retry in 2h) $(power_state)"
           systemctl suspend
         fi
         ;;
@@ -347,7 +349,41 @@
           exit 0
         fi
         log "deferred hibernate: executing $(power_state)"
-        exec systemctl hibernate
+        # Marker for the refusal fallback: pre:hibernate consumes it, so
+        # it survives ONLY a logind-level refusal (inhibitor, "Not enough
+        # swap space") — i.e. when no hook ever ran and nothing else
+        # recovers. A non-zero exit after a REAL attempt is answered by
+        # post:hibernate instead (deep abort ⇒ reboot, shallow ⇒
+        # re-suspend); blindly suspending here would race that decision
+        # (a suspend would preempt the 15s reboot timer).
+        touch "$ATTEMPT_FILE"
+        systemctl hibernate && exit 0
+        if [ -e "$ATTEMPT_FILE" ]; then
+          rm -f "$ATTEMPT_FILE"
+          # Same guard pair as the post:hibernate abort response — this
+          # script must never suspend on AC, and an open lid means the
+          # user may be present. (The entry's own on_ac check above
+          # already covers AC at fire time; this catches a flip in
+          # between.) Deferred 15s via the shared recheck unit like every
+          # other re-suspend — NEVER a direct suspend: a refusal fires
+          # ~3–4s after the RTC wake, inside yoga-wifi-resume-heal's 8s
+          # post-resume wait, and freezing that unit mid-wait causes the
+          # premature radio cycle documented for hibernate crossings.
+          # The recheck re-evaluates lid/AC at fire time, so a lid opened
+          # within the 15s stays awake.
+          if lid_open || on_ac; then
+            log "WARNING: deferred hibernate refused - lid open or on AC, leaving system awake $(power_state)"
+          else
+            log "WARNING: deferred hibernate refused $(power_state) - re-suspend in 15s, retry in 2h"
+            echo resuspend > "$DECISION_FILE"
+            if systemd-run --collect --unit=yoga-s2h-recheck --on-active=15s -- /etc/systemd/system-sleep/yoga-s2h recheck; then
+              log "refusal response (resuspend) deferred 15s"
+            else
+              rm -f "$DECISION_FILE"
+              log "WARNING: failed to schedule refusal recheck"
+            fi
+          fi
+        fi
         ;;
       pre:suspend)
         if on_ac; then
@@ -484,72 +520,41 @@
         fi
         ;;
       pre:hibernate)
+        # A leftover attempt marker means the previous `systemctl
+        # hibernate` was refused before any hook ran (the `hibernate:`
+        # entry already handled the refusal); a fresh attempt just
+        # clears it.
+        rm -f "$ATTEMPT_FILE"
         # Timestamps for abort detection in post:hibernate (see ABORT
-        # DETECTION above). Written first: the zram swapoff below can take
-        # minutes and all of it counts as in-kernel attempt time.
+        # DETECTION above). Written first: the pool drain below can take
+        # seconds and all of it counts as in-kernel attempt time.
         printf '%s %s %s\n' "$(date +%s)" "$(now_uptime)" "$(now_mono)" > "$HIBSTATE_FILE"
-        if grep -q '^/dev/zram0 ' /proc/swaps; then
-          if swapoff /dev/zram0; then
-            log "zram0 swapped out for hibernate image"
-          else
-            log "WARNING: swapoff /dev/zram0 failed, hibernating anyway"
-          fi
+        # Disable zswap for the image: new swapped-out pages then go
+        # straight to the disk swapfile instead of growing the pool.
+        # Pages ALREADY in the pool stay (fault-back is the only drain
+        # short of swapoff, which the resume swapfile cannot take) —
+        # they inflate the image and keep their swapfile slots reserved,
+        # so a big pool narrows the heavy-session envelope (documented in
+        # REPO_OVERVIEW). Best-effort: on a write failure, hibernate
+        # anyway.
+        if echo 0 > /sys/module/zswap/parameters/enabled; then
+          log "zswap disabled for hibernate image"
         else
-          # Silent-skip trap (2026-10-18): after the zram re-create race
-          # left zram off, this grep quietly failed and the image would
-          # have been taken WITH zram pages resident in RAM — the
-          # 2026-09-03 -ENOMEM abort setup above ~9.5G use. Make it loud.
-          log "WARNING: zram0 not swapped on - hibernating without the zram swap-out; -ENOMEM abort risk above ~9.5G RAM use"
+          log "WARNING: could not disable zswap - hibernating anyway; pool pages inflate the image and hold swapfile slots (heavy-session -ENOMEM abort risk)"
         fi
         ;;
       post:hibernate)
-        # Resume-side race (2026-10-18 19:59:11): ~22ms after hibernation
-        # exit something re-initialized zram0 (correct size + lz4) BEFORE
-        # this hook's restart ran, so the generator's first write failed
-        # with "Can't change algorithm for initialized device" (EBUSY) and
-        # never reached mkswap/swapon — zram swap stayed off until the
-        # next reboot. Let such an instance settle, then only act if zram
-        # is still not swapped on.
-        sleep 2
-        if grep -q '^/dev/zram0 ' /proc/swaps; then
-          log "zram0 already swapped on after resume"
+        # Unconditional re-enable: covers real resumes (the image restored
+        # the pre-phase disabled state, so the write is needed) AND
+        # in-place aborts (the disable never left this kernel). There is
+        # no device to re-create — the whole old zram dance (settle sleep,
+        # /proc/swaps polls, systemd-zram-setup restart, hot_add heal,
+        # dev-zram0.swap poke; see the 2026-10-18/19 races in
+        # REPO_OVERVIEW) has no zswap equivalent.
+        if echo 1 > /sys/module/zswap/parameters/enabled; then
+          log "zswap re-enabled after resume"
         else
-          # Residue handling lives in the setup unit's template ExecStartPre
-          # now (modules/features/zram.nix): reset a stale-initialized device
-          # and re-create it via zram-control/hot_add. On this kernel (7.2.9)
-          # a reset REMOVES the hot-added device ("zram: Removed device:
-          # zram0", journal 2026-10-19 00:46), so the hook's old manual
-          # `zramctl --reset` + plain start left NO device for the setup to
-          # configure — ENOENT instead of the EBUSY it was written for. The
-          # unit owns the whole dance; restart = generator reset-device
-          # (no-op on an unconfigured device) + healed start.
-          if ! [ -b /dev/zram0 ]; then
-            log "zram0 missing after resume - re-creating via systemd-zram-setup@zram0 (hot_add)"
-          fi
-          if ! systemctl restart systemd-zram-setup@zram0.service; then
-            systemctl start systemd-zram-setup@zram0.service \
-              || log "WARNING: zram setup unit failed twice after resume"
-          fi
-          # Truth is /proc/swaps, not the setup unit's exit code: the
-          # swapon rides the setup unit's transaction (observed 2026-10-18
-          # 01:12, and via "Dependency failed for Compressed Swap" at
-          # 19:59) and lags it by ~0.1s, but the dependency chain is
-          # generator-managed — poll for the actual swapon, poke the swap
-          # unit directly once if the chain stalls, and report the real
-          # end state either way.
-          waited=0
-          while [ "$waited" -lt 5 ] && ! grep -q '^/dev/zram0 ' /proc/swaps; do
-            if [ "$waited" = "2" ]; then
-              systemctl start dev-zram0.swap 2>/dev/null
-            fi
-            sleep 1
-            waited=$((waited + 1))
-          done
-          if grep -q '^/dev/zram0 ' /proc/swaps; then
-            log "zram0 re-created via systemd-zram-setup@zram0.service"
-          else
-            log "WARNING: zram0 swap not active after resume; disk swapfile still active"
-          fi
+          log "WARNING: could not re-enable zswap after resume - swap runs uncompressed until the next hook cycle or reboot"
         fi
         # Abort detection + proportional response. Two depths, from the
         # two observed aborts:

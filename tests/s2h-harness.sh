@@ -15,9 +15,11 @@
 #   * shims for the tools it drives: the hook PREPENDS the real systemd and
 #     util-linux store paths to PATH, so a PATH-based shim would be ignored —
 #     instead the shims are bind-mounted OVER the real store binaries inside
-#     the private namespace (systemctl, systemd-run, journalctl). swapoff
-#     stays real: the node runs real zram swap, so the pre:hibernate swap-out
-#     and the post:hibernate re-swap-on exercise the genuine code path.
+#     the private namespace (systemctl, systemd-run, journalctl). The zswap
+#     sysfs parameter stays real: the node boots with zswap.enabled=1
+#     (features.zswap), so the pre:hibernate disable and the post:hibernate
+#     re-enable exercise the genuine /sys/module/zswap/parameters/enabled;
+#     failure injection binds a read-only-tmpfs copy over it.
 #
 # The scenario groups mirror the hook's policy generations: P/S/R/H/B were
 # the 2026-10-19 two-window set (S4/S5 and R1/R2 since reworked), G covers
@@ -53,7 +55,7 @@ assert_no_call() { # desc regex
 }
 
 reset_state() {
-  rm -f /run/yoga-s2h-deadline /run/yoga-s2h-hibstate /run/yoga-s2h-decision /run/yoga-s2h-acguard
+  rm -f /run/yoga-s2h-deadline /run/yoga-s2h-hibstate /run/yoga-s2h-decision /run/yoga-s2h-acguard /run/yoga-s2h-attempt
   rm -rf "$M"; mkdir -p "$M"
   : > "$W/calls.log"
   : > "$W/hook.log"
@@ -107,9 +109,24 @@ if [ ! -d /proc/acpi ]; then
   exit 2
 fi
 
+# The node must boot with zswap enabled (features.zswap in the test VM):
+# the pre/post:hibernate scenarios assert against the REAL parameter.
+if [ ! -w /sys/module/zswap/parameters/enabled ]; then
+  echo "HARNESS-ERROR: /sys/module/zswap/parameters/enabled missing or unwritable — boot the node with features.zswap"
+  exit 2
+fi
+
 # --- one-time workspace: fake inputs, shims, namespace wrapper ------------
 rm -rf "$W"
 mkdir -p "$M" "$W/shims" "$W/psu/ADP0" "$W/psu/BAT0" "$W/rtc/rtc0" "$W/acpi/button/lid/LID0"
+
+# Read-only-tmpfs copy of the parameter for failure injection: mounted ro
+# AFTER populating, so writes through the ns-run bind fail with EROFS even
+# as root.
+mkdir -p "$W/ro"
+mount -t tmpfs -o size=64k tmpfs "$W/ro"
+echo N > "$W/ro/enabled"
+mount -o remount,ro "$W/ro"
 
 # systemctl shim: records every call; controlled verdicts for the two
 # probes the hook makes, and the swap-on side effect for the post:hibernate
@@ -123,17 +140,16 @@ case "$1" in
     [ "$*" = "is-failed --quiet systemd-hibernate.service" ] && [ -f "$M/hib-failed" ] && exit 0
     exit 1
     ;;
-  restart|start)
-    if [ -f "$M/restart-swapon" ] && [[ "$*" == *"systemd-zram-setup@zram0.service"* ]]; then
-      # The generator's teardown resets the device on swapoff, so a bare
-      # swapon cannot work — seed an initialized device like the races do.
-      if [ "$(cat /sys/block/zram0/disksize 2>/dev/null || echo 0)" = "0" ]; then
-        echo 67108864 > /sys/block/zram0/disksize
-      fi
-      /run/current-system/sw/bin/mkswap /dev/zram0 >/dev/null 2>&1 || true
-      /run/current-system/sw/bin/swapon /dev/zram0 2>>/tmp/s2h/calls.log \
-        || echo "shim: swapon failed" >> /tmp/s2h/calls.log
+  hibernate)
+    # hib-fail-attempt: an attempt STARTED (the shim plays pre:hibernate
+    # by consuming the attempt marker) and then failed — post:hibernate
+    # answers this, not the refusal fallback. hib-refuse: logind refuses
+    # before any hook runs — the marker survives, the fallback fires.
+    if [ -f "$M/hib-fail-attempt" ]; then
+      rm -f /run/yoga-s2h-attempt
+      exit 1
     fi
+    [ -f "$M/hib-refuse" ] && exit 1
     exit 0
     ;;
 esac
@@ -178,6 +194,13 @@ mount --bind "$W/psu" /sys/class/power_supply
 mount --bind "$W/rtc" /sys/class/rtc
 mount --bind "$W/acpi" /proc/acpi
 mount --bind "$W/uptime" /proc/uptime
+# Failure injection for the zswap sysfs writes (H2/B2b): a mode-gated
+# bind of a read-only-tmpfs file over the parameter — writes fail with
+# EROFS even for root. Without the mode file the hook writes the real
+# sysfs parameter.
+if [ -f "$W/mode/zswap-ro" ]; then
+  mount --bind "$W/ro/enabled" /sys/module/zswap/parameters/enabled
+fi
 if [ -n "$ACTION" ]; then
   exec env SYSTEMD_SLEEP_ACTION="$ACTION" "$@"
 fi
@@ -440,60 +463,105 @@ run_deferred
 assert_no_call "D3 no marker is a no-op" "systemctl"
 assert_contains "$W/hook.log" "without hook marker" "D3 logs ignore"
 
+# D4: logind REFUSES (marker survives the shim's fake attempt), lid closed,
+# on battery → the fallback must defer the re-suspend 15s via the shared
+# recheck unit (a direct suspend at ~3-4s after the RTC wake would freeze
+# yoga-wifi-resume-heal mid-wait → premature radio cycle). Fresh 2h window
+# opens via pre:suspend on the recheck's suspend.
+reset_state
+echo hibernate > /run/yoga-s2h-decision
+touch "$M/hib-refuse"
+run_deferred
+assert_calls "D4 refused hibernate was attempted" "^systemctl hibernate$"
+assert_contains "$W/hook.log" "deferred hibernate refused" "D4 logs the refusal"
+assert_calls "D4 defers re-suspend 15s via recheck" "unit=yoga-s2h-recheck.*on-active=15s"
+assert_file_val "D4 records resuspend decision" /run/yoga-s2h-decision resuspend
+assert_no_call "D4 no direct suspend (wifi-heal race)" "^systemctl suspend$"
+[ ! -e /run/yoga-s2h-attempt ] && ok "D4 attempt marker consumed" || bad "D4 marker left behind"
+
+# D5: refusal with the lid OPEN → the user may be present, stay awake,
+# nothing scheduled
+reset_state
+set_lid open
+echo hibernate > /run/yoga-s2h-decision
+touch "$M/hib-refuse"
+run_deferred
+assert_calls "D5 refusal attempted with lid open" "^systemctl hibernate$"
+assert_no_call "D5 lid open: no re-suspend" "^systemctl suspend$"
+assert_no_call "D5 lid open: nothing scheduled" "systemd-run"
+assert_contains "$W/hook.log" "lid open or on AC" "D5 logs stay-awake on open lid"
+
+# D6: an AC flip between the entry's on_ac check and the fallback's guard
+# cannot be simulated with a static psu fake (same sysfs read); the
+# lid-open branch above covers the guard pair's logic (mirrors the
+# post:hibernate abort response, covered by R5).
+
+# D7: a REAL attempt that fails (shim consumes the marker) → the fallback
+# must stay out of the way; post:hibernate answers (deep abort ⇒ reboot,
+# shallow ⇒ re-suspend).
+reset_state
+echo hibernate > /run/yoga-s2h-decision
+touch "$M/hib-fail-attempt"
+run_deferred
+assert_calls "D7 failing attempt was made" "^systemctl hibernate$"
+assert_no_call "D7 no blind re-suspend after a real attempt" "^systemctl suspend$"
+assert_no_call "D7 no refusal recheck after a real attempt" "systemd-run"
+assert_absent "D7 marker consumed by the attempt" /run/yoga-s2h-attempt
+if grep -qF "refused" "$W/hook.log"; then
+  bad "D7 fallback misfired on a real attempt"
+else
+  ok "D7 no 'refused' log after a real attempt"
+fi
+
 # ---------------------------------------------------------------------------
 echo "== pre:hibernate =="
-# Real zram swap: the hook's swapout must actually run (util-linux is real).
+# Real sysfs zswap parameter: the hook's disable must actually run.
 reset_state
-# The generator's ExecStop resets the device on every swapoff (BindsTo
-# cascade), so a bare swapon cannot re-enable it — restart the real setup
-# unit, which also runs the zram module's heal ExecStartPre (no-op here).
-swap_on_zram() {
-  grep -q '^/dev/zram0 ' /proc/swaps && return 0
-  systemctl restart systemd-zram-setup@zram0.service
-  for _ in 1 2 3 4 5; do
-    grep -q '^/dev/zram0 ' /proc/swaps && return 0
-    sleep 1
-  done
-  echo "swap_on_zram: zram0 swap did not come up" >&2
-  return 1
-}
-swap_on_zram
 run_hook pre hibernate
-assert_contains "$W/hook.log" "zram0 swapped out for hibernate image" "H1 zram swapped out"
-grep -q '^/dev/zram0 ' /proc/swaps && bad "H1 zram0 still swapped on" || ok "H1 zram0 actually swapped off"
+assert_contains "$W/hook.log" "zswap disabled for hibernate image" "H1 zswap disabled logged"
+grep -q '^N$' /sys/module/zswap/parameters/enabled \
+  && ok "H1 zswap actually disabled in sysfs" \
+  || bad "H1 sysfs enabled=$(cat /sys/module/zswap/parameters/enabled 2>/dev/null)"
 if read -r h_ep h_up h_mono < /run/yoga-s2h-hibstate 2>/dev/null && [ -n "$h_mono" ]; then
   ok "H1 hibstate stamped with 3 fields"
 else
   bad "H1 hibstate missing/incomplete: $(cat /run/yoga-s2h-hibstate 2>/dev/null)"
 fi
 
+# H1b: a leftover attempt marker (previous refusal recovery) must be
+# consumed by a fresh attempt.
 reset_state
-/run/current-system/sw/bin/swapoff /dev/zram0
+touch /run/yoga-s2h-attempt
 run_hook pre hibernate
-assert_contains "$W/hook.log" "-ENOMEM abort risk" "H2 warns about missing zram swapout"
+[ ! -e /run/yoga-s2h-attempt ] && ok "H1b pre:hibernate consumes leftover attempt marker" || bad "H1b attempt marker survived pre:hibernate"
+
+# H2: write failure (ro bind) → loud WARNING, hibstate still stamped
+reset_state
+touch "$M/zswap-ro"
+run_hook pre hibernate
+assert_contains "$W/hook.log" "could not disable zswap" "H2 warns on failed zswap disable"
 [ -f /run/yoga-s2h-hibstate ] && ok "H2 hibstate still stamped" || bad "H2 hibstate missing"
 
 # ---------------------------------------------------------------------------
 echo "== post:hibernate =="
 # journalctl shim pins now_mono=1234; fake uptime drives the math:
 #   off_grew = (up - 1234) - (hib_up - hib_mono), up_grew = up - hib_up
+# B1: unconditional re-enable, covering BOTH former zram branches at once
+# (resume with zswap still on, and the heal path).
 reset_state
-swap_on_zram
+echo 0 > /sys/module/zswap/parameters/enabled   # simulate the pre-phase disable
 run_hook post hibernate
-assert_contains "$W/hook.log" "zram0 already swapped on after resume" "B1 skips heal when swap active"
-assert_no_call "B1 does not restart the setup unit" "systemctl restart"
+assert_contains "$W/hook.log" "zswap re-enabled after resume" "B1 re-enables zswap"
+grep -q '^Y$' /sys/module/zswap/parameters/enabled \
+  && ok "B1 zswap actually re-enabled in sysfs" \
+  || bad "B1 sysfs enabled=$(cat /sys/module/zswap/parameters/enabled 2>/dev/null)"
+assert_no_call "B1 does not touch the zram setup unit" "systemd-zram-setup"
 
+# B2b: write failure (ro bind) → loud WARNING, no crash
 reset_state
-/run/current-system/sw/bin/swapoff /dev/zram0
-touch "$M/restart-swapon"   # systemctl shim re-swaps zram0 on restart
+touch "$M/zswap-ro"
 run_hook post hibernate
-assert_contains "$W/hook.log" "zram0 re-created via systemd-zram-setup@zram0.service" "B2 heals swap via setup unit"
-assert_calls "B2 restarts the zram setup unit" "systemctl restart systemd-zram-setup@zram0"
-
-reset_state
-/run/current-system/sw/bin/swapoff /dev/zram0
-run_hook post hibernate   # shim restart does NOT swap on -> poll must time out
-assert_contains "$W/hook.log" "zram0 swap not active after resume" "B2b survives a failing heal"
+assert_contains "$W/hook.log" "could not re-enable zswap" "B2b survives a failing re-enable"
 
 # B3: real resume — off_grew 266s (up 2000, mono 1234, hib up 1000 mono 500)
 reset_state
@@ -536,7 +604,6 @@ assert_contains "$W/hook.log" "abort detection skipped" "B7 skips detection with
 
 # B8: post:hibernate clears leftover guard state
 reset_state
-swap_on_zram
 echo 123 > /run/yoga-s2h-acguard
 run_hook post hibernate
 assert_absent "B8 post:hibernate clears guard file" /run/yoga-s2h-acguard

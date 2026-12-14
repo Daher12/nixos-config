@@ -224,7 +224,7 @@
         })
         // (pkgs.callPackage ./tests/yoga-s2h.nix {
           s2hModule = ./hosts/yoga/yoga-s2h.nix;
-          zramModule = ./modules/features/zram.nix;
+          zswapModule = ./modules/features/zswap.nix;
         })
         // (pkgs.callPackage ./tests/nix-media-pipeline.nix {
           mediaRoleModule = ./modules/roles/media.nix;
