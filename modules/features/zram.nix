@@ -2,6 +2,9 @@
 # vm.swappiness=100: With zram, high swappiness is optimal - prefer compressed RAM over disk
 # vm.page-cluster=0: Disable readahead for swap; zram is random-access, not sequential
 # vm.watermark_boost_factor=0: Disable watermark boosting; unnecessary with fast zram
+#
+# (yoga moved to features.zswap 2026-12-14 — the sysctls below are
+# mirrored in modules/features/zswap.nix; latitude keeps this module.)
 
 {
   config,

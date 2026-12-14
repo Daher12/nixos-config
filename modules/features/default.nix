@@ -22,5 +22,6 @@
     ./virtualization.nix
     ./vpn.nix
     ./zram.nix
+    ./zswap.nix
   ];
 }

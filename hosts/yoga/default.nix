@@ -200,21 +200,26 @@
       method = "ssh";
     };
 
-    # memoryPercent is the *uncompressed* capacity cap (nixpkgs docs: "doesn't define
-    # how much memory will be used"). 100% (14.8G logical) could hold ~9.25G of
-    # physical pool at 1.6x incompressible ratios — unbounded crowding of the page
-    # cache under VM-heavy pressure. 75% (11.1G logical) bounds that to ~6.9G
-    # (~4.4G at desktop 2.5x ratios) while the boundary stays graceful: a FULL
-    # zram device is skipped by the swap allocator, which fails over to the 16G
-    # disk swapfile. The 50%-era lockups were "no release valve" — the file now
-    # is one. A physical mem_limit/zram-resident-limit was evaluated and
-    # REJECTED 2026-12-10: the kernel turns pool-limit exhaustion into write
-    # I/O errors (zram_drv.c zram_can_store_page -> -ENOMEM -> BLK_STS_IOERR,
-    # failed_writes++), no overflow to lower-priority swap — reclaim churns
-    # while the file sits idle.
-    zram = {
+    # zswap (2026-12-14) replaced zram: a compressed CACHE in front of the
+    # 16G swapfile instead of a second swap device. Same topology lesson as
+    # the zram-only days (features.swapfile below) — one disk tier, no
+    # second swap device to heal around hibernation: the zram dance's three
+    # failure modes (EBUSY / ENOENT-after-reset / s2h resume race) are gone
+    # because the s2h hook now flips a sysfs parameter instead of tearing
+    # down a block device (REPO_OVERVIEW § Power tuning status has the
+    # decision record). The explicit zram.enable = false is LOAD-BEARING:
+    # profiles/laptop.nix defaults zram on for latitude, and zswap.nix
+    # asserts the two never coexist (zswap fronts every swap device —
+    # double compression). maxPoolPercent=20 → ~3.0G true physical cap (of
+    # MemTotal 14.8G); unlike zram's rejected mem_limit (REJECTED
+    # 2026-12-10: pool exhaustion = write I/O errors, no valve), zswap
+    # bypasses incompressible pages to the file and evicts LRU pages to it
+    # at the cap. shrinker stays off (kernel default N) so the NVMe keeps
+    # sleeping on battery. Hibernation-envelope notes: REPO_OVERVIEW.
+    zram.enable = false;
+    zswap = {
       enable = true;
-      memoryPercent = 75;
+      maxPoolPercent = 20;
     };
 
     filesystem = {
@@ -227,7 +232,8 @@
     };
 
     kernel.extraParams = [
-      "zswap.enabled=0"
+      # zswap.enabled=0 removed 2026-12-14: features.zswap now owns the
+      # zswap cmdline params (enabled=1, compressor, max_pool_percent).
       "amd_pstate=active"
       # amdgpu.ppfeaturemask (full unlock) removed 2026-10-24: nothing in
       # the fleet reads the GPU power-play tables (ryzenadj talks to the
@@ -342,10 +348,11 @@
       # pre-snapshot reclaim goes (the screen-dark wait before the image is
       # taken): 2G gave 3.6x free-page margin but produced 17-minute
       # reclaims on heavy sessions (2026-09-07 22:19). The old 5.9G kernel
-      # default was only dangerous BEFORE the hook swapped zram out first
-      # (zram kept swapped pages resident in RAM — the real cause of the
-      # 2026-09-03/06 ENOMEM aborts); with swapoff in place 4G halves the
-      # reclaim while keeping >1.5x margin. Check margins in the journal:
+      # default was only dangerous BEFORE the hook disabled zswap first (a
+      # populated compressed pool keeps swapped pages resident in RAM —
+      # same class as the 2026-09-03/06 ENOMEM aborts under the old zram
+      # setup); with the disable in place 4G halves the reclaim while
+      # keeping >1.5x margin. Check margins in the journal:
       # "Normal pages needed: X, available pages: Y".
       "w /sys/power/image_size - - - - 4294967296"
       # FnLock ON = F1-F12 send real F-keys by default (Fn+key = media) —
