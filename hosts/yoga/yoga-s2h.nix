@@ -38,7 +38,9 @@
   #                 epoch — the standard dance; arming all rtcN because
   #                 the ACPI-bound one isn't identifiable). A still-valid
   #                 deadline from a previous cycle is kept
-  #                 (spurious-wake path, see post suspend). On AC: no
+  #                 (spurious-wake path, see post suspend); an EXPIRED one
+  #                 means the deferred hibernate was cut short by a
+  #                 suspend — 120s retry, at most RETRY_MAX times. On AC: no
   #                 hibernate timer; instead arm the AC-loss guard
   #                 (AC_GUARD below).
   #   post suspend  woke >60s before deadline + lid open or AC →
@@ -48,9 +50,11 @@
   #                 deadline so the wake time doesn't slide +2h per
   #                 wake; logind's holdoff re-suspends and pre-suspend
   #                 re-arms the alarm. Deadline reached on battery →
-  #                 hibernate whatever the lid says, deferred 3s through
-  #                 the hook's own `hibernate` entry point (which
-  #                 re-checks AC at fire time). Deadline reached on AC →
+  #                 hibernate whatever the lid says, handed to the hook's
+  #                 own `hibernate` entry point (a transient unit that
+  #                 starts at once and keeps asking logind until the
+  #                 request is accepted; see RETRY LOOP below). Deadline
+  #                 reached on AC →
   #                 clear, stay awake (checked BEFORE any lid logic —
   #                 this script must never hibernate or re-suspend on
   #                 AC). AC-guard fired: still on AC → re-arm the next
@@ -59,15 +63,18 @@
   #                 immediately at/below LOW_BAT, else open a normal 2h
   #                 window via the recheck transient unit. Manual wake, a
   #                 completed cycle or a reboot clears all state.
-  #   hibernate     entry point of the 3s-deferred hibernate
+  #   hibernate     entry point of the deferred hibernate
   #                 (schedule_hibernate below; $1=hibernate, no
-  #                 SYSTEMD_SLEEP_ACTION). Between the post:suspend
-  #                 decision and this fire the machine is fully awake,
+  #                 SYSTEMD_SLEEP_ACTION). The machine is fully awake,
   #                 so the AC gate gets a second look here — the one
-  #                 race the post:suspend checks cannot close. The
-  #                 DECISION_FILE marker keeps hook-external callers out
-  #                 (a manual `systemctl hibernate` never enters this
-  #                 script, so there is nobody to second-guess).
+  #                 race the post:suspend checks cannot close. Holds a
+  #                 handle-lid-switch block inhibitor and retries the
+  #                 request until logind accepts it (RETRY LOOP below);
+  #                 cancels on AC or a newly opened lid; gives up after
+  #                 HIB_TRIES. The DECISION_FILE marker keeps
+  #                 hook-external callers out (a manual `systemctl
+  #                 hibernate` never enters this script, so there is
+  #                 nobody to second-guess).
   #   pre hibernate stamp uptime+epoch for abort detection, then disable
   #                 zswap so swapped-out pages stop landing in the
   #                 compressed pool (they go straight to the disk
@@ -124,7 +131,28 @@
     DECISION_FILE=/run/yoga-s2h-decision
     GUARD_FILE=/run/yoga-s2h-acguard
     ATTEMPT_FILE=/run/yoga-s2h-attempt
+    RETRY_FILE=/run/yoga-s2h-retries
     DELAY=7200 # suspend phase before hibernate (seconds; math in the header)
+    # Interrupted deferred hibernate: a suspend that pre-empts the entry
+    # leaves an expired deadline, and pre:suspend then wakes the machine
+    # again after RETRY_DELAY instead of a whole DELAY — at most RETRY_MAX
+    # times in a row.
+    RETRY_DELAY=120
+    RETRY_MAX=3
+    # RETRY LOOP (2026-12-15). logind (systemd 262.2) answers a sleep
+    # request with "Action suspend already in progress" while the previous
+    # sleep job is still being retired — up to ~52s after a resume — and
+    # its 30s lid holdoff runs on CLOCK_MONOTONIC from the START of that
+    # job, so a slow way into sleep (user.slice freeze timeout etc.) uses
+    # it up before the machine even sleeps and logind re-applies the
+    # closed lid right after the next resume (1.3s observed). One
+    # `systemctl hibernate` per window was therefore lost three times in a
+    # row. The entry below holds a `handle-lid-switch` block inhibitor
+    # and asks again every HIB_WAIT until accepted. S2H_HIB_TRIES /
+    # S2H_HIB_WAIT exist for the VM harness (tests/s2h-harness.sh), which
+    # runs the loop with 3 tries and a 1s wait.
+    HIB_TRIES=''${S2H_HIB_TRIES:-30}
+    HIB_WAIT=''${S2H_HIB_WAIT:-3}
     # AC-loss guard: a suspend that starts on AC arms no hibernate timer —
     # and NOTHING wakes the machine when the power goes away mid-sleep
     # (neither AC nor battery is a wake source in /proc/acpi/wakeup on
@@ -211,7 +239,7 @@
     }
     disarm() {
       clear_alarms
-      rm -f "$DEADLINE_FILE"
+      rm -f "$DEADLINE_FILE" "$RETRY_FILE"
     }
     # Battery capacity (%) of the first battery-class supply. 100 when
     # unreadable — "not low" is the safe default: a read failure must
@@ -260,17 +288,51 @@
       echo "$guard_deadline" > "$GUARD_FILE"
       arm_rtcs "$guard_deadline"
     }
-    # Deferred hibernate: post:suspend schedules this 3s out (logind
-    # refuses in-hook sleep requests); the `hibernate:*` entry below
-    # re-checks AC at fire time.
+    # Deferred hibernate: post:suspend hands off to the `hibernate:*`
+    # entry below through a transient unit (logind refuses in-hook sleep
+    # requests). The unit starts AT ONCE — no `--on-active` timer: a
+    # monotonic transient timer freezes with the machine when logind
+    # re-suspends right after the RTC wake, then blocks the next
+    # `systemd-run` of the same unit ("already loaded", 2026-12-15
+    # 20:31), and at the default AccuracySec=1min "3s" can be a minute
+    # late even unperturbed. Leftovers of a previous window are stopped
+    # first so a frozen instance cannot collide.
     schedule_hibernate() {
       echo hibernate > "$DECISION_FILE"
-      if systemd-run --collect --unit=yoga-s2h-hibernate --on-active=3s -- /etc/systemd/system-sleep/yoga-s2h hibernate; then
-        log "hibernate deferred 3s via transient unit (logind refuses in-hook requests)"
+      systemctl stop yoga-s2h-hibernate.timer yoga-s2h-hibernate.service 2>/dev/null \
+        || log "WARNING: could not stop a stale yoga-s2h-hibernate unit"
+      if systemd-run --collect --unit=yoga-s2h-hibernate -- /etc/systemd/system-sleep/yoga-s2h hibernate; then
+        log "hibernate handed to a transient unit (logind refuses in-hook requests)"
       else
         rm -f "$DECISION_FILE"
         log "WARNING: failed to schedule hibernate"
       fi
+    }
+    # Re-suspend / abort responses never suspend straight from a hook
+    # (logind refuses in-hook requests, and a direct suspend right after
+    # an RTC wake freezes yoga-wifi-resume-heal mid-wait → premature radio
+    # cycle): deferred 15s through the shared recheck unit.
+    # AccuracySec=1s because transient timers default to 1min — a
+    # nominal 15s could otherwise fire at ~75s.
+    schedule_recheck() {
+      systemd-run --collect --unit=yoga-s2h-recheck --on-active=15s --timer-property=AccuracySec=1s -- /etc/systemd/system-sleep/yoga-s2h recheck
+    }
+    # pre:suspend: a suspend that starts while a deferred hibernate or a
+    # recheck is still pending would freeze its transient unit along with
+    # the machine (monotonic timers stand still in sleep) and let it fire
+    # at some later wake — the 2026-12-15 "timer already loaded" mess.
+    # Stopped here; the interrupted hibernate comes back through the
+    # short-retry rule in pre:suspend. A pending decision goes with its
+    # unit — EXCEPT `reboot`: the deep-abort response must survive any
+    # number of suspends, and its recheck unit is what executes it.
+    # --no-block: this runs inside the suspend path and must never wait
+    # on a unit that is slow to die.
+    stop_stale_units() {
+      if [ "$(cat "$DECISION_FILE" 2>/dev/null)" != "reboot" ]; then
+        systemctl stop --no-block yoga-s2h-recheck.timer yoga-s2h-recheck.service 2>/dev/null || true
+        rm -f "$DECISION_FILE"
+      fi
+      systemctl stop --no-block yoga-s2h-hibernate.timer yoga-s2h-hibernate.service 2>/dev/null || true
     }
     # Post-mortem of the usb 3-3 (AX210 BT) hunt, kept so nobody retries
     # it: the "usb 3-3: WARN: invalid context state" abort could NOT be
@@ -302,7 +364,7 @@
         # lid/AC state at fire time.
         [ -r "$DECISION_FILE" ] || exit 0
         decision=$(cat "$DECISION_FILE")
-        # A hibernate marker belongs to the 3s deferred-hibernate timer,
+        # A hibernate marker belongs to the deferred-hibernate unit,
         # not to this path — leave it for the `hibernate:` entry point.
         [ "$decision" != "hibernate" ] || exit 0
         rm -f "$DECISION_FILE"
@@ -315,7 +377,10 @@
           # so lid state cannot mean "user here" (an early wake can, and
           # post:suspend handled that before recording this decision).
           log "ac-guard recheck: re-suspending $(power_state)"
-          systemctl suspend
+          # A refused suspend is logged, never silent: on 2026-12-15 the
+          # 16:30 re-suspend was declined ("Action suspend already in
+          # progress") and nothing recorded it.
+          systemctl suspend || log "WARNING: ac-guard re-suspend refused (logind still busy?) - the next lid event or idle suspend has to do it $(power_state)"
         elif lid_open; then
           log "post-abort recheck: lid is open, staying awake ($decision dropped) $(power_state)"
         elif on_ac; then
@@ -325,67 +390,139 @@
           systemctl reboot
         else
           log "re-suspending after aborted/refused hibernate (hibernate retry in 2h) $(power_state)"
-          systemctl suspend
+          systemctl suspend || log "WARNING: re-suspend refused (logind still busy?) - the next lid event or idle suspend has to do it $(power_state)"
         fi
         ;;
       hibernate:*)
         # Entry point of the deferred hibernate (schedule_hibernate;
         # $1=hibernate, no SYSTEMD_SLEEP_ACTION → case word
-        # "hibernate:"). Between the post:suspend decision and this fire
-        # the machine is fully awake, so the AC gate gets a second look
-        # here — the one race the post:suspend checks cannot close (AC
-        # plugged in the 3s gap, or an AC reading still settling right
-        # after the RTC wake). The DECISION_FILE marker keeps callers
-        # outside this hook out: a manual `systemctl hibernate` never
-        # enters this script, so an unmarked invocation is unexpected
-        # and ignored loudly.
+        # "hibernate:"). The machine is fully awake here, so the AC gate
+        # gets a second look — the one race the post:suspend checks
+        # cannot close (AC plugged in since the RTC wake, or an AC
+        # reading still settling right after it). The DECISION_FILE marker
+        # keeps callers outside this hook out: a manual `systemctl
+        # hibernate` never enters this script, so an unmarked invocation
+        # is unexpected and ignored loudly.
+        #
+        # logind 262.2 refuses a sleep request while the previous sleep
+        # job is still being retired, and — its 30s lid holdoff running
+        # on CLOCK_MONOTONIC from the START of that job — can re-apply
+        # the closed lid right after a resume whose way into sleep was
+        # slow (see RETRY LOOP above). Hence the inhibitor and the retry
+        # loop: the `handle-lid-switch` block lock keeps logind from
+        # racing a concurrent suspend against the image write (logind
+        # honours it on the post-resume recheck too), and every refusal
+        # is simply asked again.
         if [ ! -r "$DECISION_FILE" ] || [ "$(cat "$DECISION_FILE" 2>/dev/null)" != "hibernate" ]; then
           log "deferred hibernate without hook marker - ignoring"
           exit 0
         fi
         rm -f "$DECISION_FILE"
         if on_ac; then
+          disarm
           log "deferred hibernate: on AC at fire time - cancelled $(power_state)"
           exit 0
         fi
-        log "deferred hibernate: executing $(power_state)"
-        # Marker for the refusal fallback: pre:hibernate consumes it, so
-        # it survives ONLY a logind-level refusal (inhibitor, "Not enough
-        # swap space") — i.e. when no hook ever ran and nothing else
-        # recovers. A non-zero exit after a REAL attempt is answered by
-        # post:hibernate instead (deep abort ⇒ reboot, shallow ⇒
-        # re-suspend); blindly suspending here would race that decision
-        # (a suspend would preempt the 15s reboot timer).
-        touch "$ATTEMPT_FILE"
-        systemctl hibernate && exit 0
-        if [ -e "$ATTEMPT_FILE" ]; then
-          rm -f "$ATTEMPT_FILE"
-          # Same guard pair as the post:hibernate abort response — this
-          # script must never suspend on AC, and an open lid means the
-          # user may be present. (The entry's own on_ac check above
-          # already covers AC at fire time; this catches a flip in
-          # between.) Deferred 15s via the shared recheck unit like every
-          # other re-suspend — NEVER a direct suspend: a refusal fires
-          # ~3–4s after the RTC wake, inside yoga-wifi-resume-heal's 8s
-          # post-resume wait, and freezing that unit mid-wait causes the
-          # premature radio cycle documented for hibernate crossings.
-          # The recheck re-evaluates lid/AC at fire time, so a lid opened
-          # within the 15s stays awake.
-          if lid_open || on_ac; then
-            log "WARNING: deferred hibernate refused - lid open or on AC, leaving system awake $(power_state)"
-          else
-            log "WARNING: deferred hibernate refused $(power_state) - re-suspend in 15s, retry in 2h"
-            echo resuspend > "$DECISION_FILE"
-            if systemd-run --collect --unit=yoga-s2h-recheck --on-active=15s -- /etc/systemd/system-sleep/yoga-s2h recheck; then
-              log "refusal response (resuspend) deferred 15s"
-            else
-              rm -f "$DECISION_FILE"
-              log "WARNING: failed to schedule refusal recheck"
-            fi
+        # A lid that opens DURING the loop is the user; one that was open
+        # at entry is not (deadline policy: hibernate whatever the lid
+        # says).
+        lid_open_at_entry=false
+        lid_open && lid_open_at_entry=true
+        # Bounded on purpose: if the loop outlives the lock (slow
+        # refusals), logind may re-suspend — pre:suspend stops this unit
+        # and the short-retry rule brings the hibernate back.
+        ( exec systemd-inhibit --what=handle-lid-switch --who="yoga-s2h" --why="deferred hibernate in progress" --mode=block sleep "$(( HIB_TRIES * (HIB_WAIT + 1) + 10 ))" ) &
+        inhibitor_pid=$!
+        # Confirmation wait: a request fired before the lock is
+        # registered loses the race against logind's immediate
+        # re-suspend. Bounded at 2s — without the lock the loop still
+        # runs, just without the protection.
+        confirmed=false
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          if systemd-inhibit --list --no-pager 2>/dev/null | grep -q yoga-s2h; then
+            confirmed=true
+            break
           fi
-        fi
+          sleep 0.2
+        done
+        log "deferred hibernate: executing $(power_state) (lid inhibitor ''${confirmed})"
+        # Marker for the refusal path: pre:hibernate consumes it, so it
+        # survives ONLY a logind-level refusal (inhibitor, "Not enough
+        # swap space", "already in progress") — i.e. no hook ever ran
+        # and nothing else recovers. A non-zero exit after a REAL attempt
+        # is answered by post:hibernate instead (deep abort ⇒ reboot,
+        # shallow ⇒ re-suspend); retrying or suspending here would race
+        # that decision (a suspend would preempt the 15s reboot timer).
+        outcome=gaveup
+        tries=0
+        while [ "$tries" -lt "$HIB_TRIES" ]; do
+          if on_ac; then
+            outcome=ac
+            break
+          fi
+          if [ "$lid_open_at_entry" = false ] && lid_open; then
+            outcome=lid
+            break
+          fi
+          touch "$ATTEMPT_FILE"
+          tries=$(( tries + 1 ))
+          if systemctl hibernate; then
+            outcome=done
+            break
+          fi
+          if [ ! -e "$ATTEMPT_FILE" ]; then
+            outcome=attempted
+            break
+          fi
+          if [ "$tries" -lt "$HIB_TRIES" ]; then
+            log "deferred hibernate attempt $tries/$HIB_TRIES refused $(power_state) - asking again in ''${HIB_WAIT}s"
+            sleep "$HIB_WAIT"
+          fi
+        done
+        rm -f "$ATTEMPT_FILE"
+        kill "$inhibitor_pid" 2>/dev/null
+        case "$outcome" in
+          # post:hibernate has answered (resume or abort); it disarms.
+          done|attempted) exit 0 ;;
+          ac)
+            disarm
+            log "deferred hibernate cancelled: on AC during the retry loop - staying awake $(power_state)"
+            ;;
+          lid)
+            disarm
+            log "deferred hibernate cancelled: lid opened during the retry loop - staying awake $(power_state)"
+            ;;
+          *)
+            # Nothing else recovers this window: as before 2026-12-15 —
+            # give the deadline up (pre:suspend opens a fresh 2h window)
+            # and defer the re-suspend 15s via the shared recheck unit
+            # like every other re-suspend — NEVER a direct suspend: this
+            # fires seconds after the RTC wake, inside
+            # yoga-wifi-resume-heal's 8s post-resume wait, and freezing
+            # that unit mid-wait causes the premature radio cycle
+            # documented for hibernate crossings. The recheck re-evaluates
+            # lid/AC at fire time, so a lid opened within the 15s stays
+            # awake.
+            disarm
+            if lid_open || on_ac; then
+              log "WARNING: deferred hibernate refused ''${tries} times - giving up; lid open or on AC, leaving system awake $(power_state)"
+            else
+              log "WARNING: deferred hibernate refused ''${tries} times - giving up $(power_state) - re-suspend in 15s, retry in 2h"
+              echo resuspend > "$DECISION_FILE"
+              if schedule_recheck; then
+                log "give-up response (resuspend) deferred 15s"
+              else
+                rm -f "$DECISION_FILE"
+                log "WARNING: failed to schedule re-suspend"
+              fi
+            fi
+            ;;
+        esac
         ;;
       pre:suspend)
+        # Frozen transient units of an interrupted cycle go first (see
+        # stop_stale_units).
+        stop_stale_units
         if on_ac; then
           # No hibernate deadline on AC — but arm the AC-loss guard
           # (AC_GUARD above): unplugging mid-sleep wakes nothing on this
@@ -416,6 +553,23 @@
             if [ "$pending" -gt "$now" ] 2>/dev/null && ! lid_open; then
               deadline=$pending
               log "keeping pending hibernate deadline (spurious-wake path) $(power_state)"
+            elif [ "$pending" -le "$now" ] 2>/dev/null; then
+              # Expired: the deferred hibernate was cut short by this
+              # suspend (post:suspend keeps the deadline until
+              # pre:hibernate or give-up precisely so this is visible).
+              # Short retry, counted; after RETRY_MAX a fresh DELAY.
+              retries=$(cat "$RETRY_FILE" 2>/dev/null)
+              [ -n "$retries" ] || retries=0
+              retries=$(( retries + 1 ))
+              if [ "$retries" -le "$RETRY_MAX" ]; then
+                echo "$retries" > "$RETRY_FILE"
+                deadline=$(( now + RETRY_DELAY ))
+                log "hibernate interrupted before it ran: short retry #$retries/$RETRY_MAX at $(date -d @"$deadline" 2>/dev/null || echo "$deadline") $(power_state)"
+              else
+                rm -f "$RETRY_FILE"
+                deadline=$(( now + DELAY ))
+                log "hibernate still not achieved after $RETRY_MAX short retries: fresh window at $(date -d @"$deadline" 2>/dev/null || echo "$deadline") $(power_state)"
+              fi
             fi
           fi
           if [ -z "$deadline" ]; then
@@ -450,7 +604,7 @@
             arm_guard
             echo ac-guard > "$DECISION_FILE"
             log "AC check reached, still on AC: next check at $(date -d @"$guard_deadline" 2>/dev/null || echo "$guard_deadline"), re-suspending $(power_state) irq=$(wakeup_irq)"
-            if ! systemd-run --collect --unit=yoga-s2h-recheck --on-active=15s -- /etc/systemd/system-sleep/yoga-s2h recheck; then
+            if ! schedule_recheck; then
               log "WARNING: failed to schedule re-suspend"
             fi
             exit 0
@@ -461,14 +615,19 @@
           # wake was the user and never gets here).
           bat_cap=$(battery_capacity)
           if [ "$HIBERNATE_ENABLED" = "1" ] && [ "$bat_cap" -le "$LOW_BAT" ] 2>/dev/null; then
-            disarm
+            clear_alarms
+            # A now-expired deadline: if a suspend pre-empts the entry,
+            # pre:suspend's short-retry rule brings this hibernate back in
+            # RETRY_DELAY instead of leaving a <=LOW_BAT machine in a
+            # plain 2h s2idle.
+            date +%s > "$DEADLINE_FILE"
             log "AC lost during sleep, battery at ''$bat_cap% (<= $LOW_BAT): hibernating $(power_state) irq=$(wakeup_irq)"
             schedule_hibernate
             exit 0
           fi
           echo ac-guard > "$DECISION_FILE"
           log "AC lost during sleep, battery at ''$bat_cap%: opening a normal hibernate window $(power_state) irq=$(wakeup_irq)"
-          if ! systemd-run --collect --unit=yoga-s2h-recheck --on-active=15s -- /etc/systemd/system-sleep/yoga-s2h recheck; then
+          if ! schedule_recheck; then
             log "WARNING: failed to schedule re-suspend"
           fi
           exit 0
@@ -499,17 +658,24 @@
           rm -f "$GUARD_FILE"
           log "timer reached but on AC: staying awake $(power_state) irq=$(wakeup_irq)"
         else
-          disarm
+          clear_alarms
           rm -f "$GUARD_FILE"
           if [ "$HIBERNATE_ENABLED" = "1" ]; then
+            # NO disarm here (2026-12-15): the deadline stays until
+            # pre:hibernate or the entry's give-up/cancel, so a suspend
+            # that pre-empts the entry is recognised as an interrupted
+            # hibernate (short retry in pre:suspend) instead of silently
+            # opening a fresh 2h window.
             log "suspend deadline reached: hibernating $(power_state) irq=$(wakeup_irq)"
             schedule_hibernate
           elif lid_open; then
+            disarm
             # Parked + open lid: logind's lid holdoff does not apply
             # (the lid is open), so the machine simply stays awake until
             # Noctalia's idle timer suspends it again.
             log "suspend window elapsed (hibernate parked): staying awake until the next idle suspend $(power_state)"
           else
+            disarm
             # Hibernation parked (see HIBERNATE_ENABLED above): disarm
             # only — logind's lid holdoff re-suspends the closed lid and
             # pre:suspend opens a fresh 2h window. Costs ~30s awake per
@@ -525,6 +691,11 @@
         # entry already handled the refusal); a fresh attempt just
         # clears it.
         rm -f "$ATTEMPT_FILE"
+        # The deadline has done its job (automated and manual hibernate
+        # alike): clear it and the short-retry counter here, not only in
+        # post:hibernate — a cycle that never gets a post hook must not
+        # leave an expired deadline behind for the next pre:suspend.
+        disarm
         # Timestamps for abort detection in post:hibernate (see ABORT
         # DETECTION above). Written first: the pool drain below can take
         # seconds and all of it counts as in-kernel attempt time.
@@ -610,7 +781,7 @@
             log "hibernate aborted in-kernel (shallow unwind): re-suspend pending"
           fi
           if ! lid_open && ! on_ac; then
-            if systemd-run --collect --unit=yoga-s2h-recheck --on-active=15s -- /etc/systemd/system-sleep/yoga-s2h recheck; then
+            if schedule_recheck; then
               log "abort response ($decision) deferred 15s"
             else
               log "WARNING: failed to schedule abort recheck"
