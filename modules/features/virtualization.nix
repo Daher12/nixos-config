@@ -376,9 +376,12 @@ in
         "kvm"
       ];
 
-      # qemu-libvirtd is already in kvm/libvirtd via the NixOS libvirtd
-      # module. Do not add "input" unless evdev passthrough is actually used:
+      # The NixOS libvirtd module does NOT add qemu-libvirtd to kvm. Without
+      # it, QEMU (runAsRoot = false) cannot open /dev/kvm (0660 root:kvm)
+      # and no VM starts (observed 2026-12-15). Do not remove.
+      # Do not add "input" unless evdev passthrough is actually used:
       # it would give the VM read access to the host keyboard.
+      users.users.qemu-libvirtd.extraGroups = [ "kvm" ];
 
       services.udev.extraRules = ''
         KERNEL=="kvm", GROUP="kvm", MODE="0660"
