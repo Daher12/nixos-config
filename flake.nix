@@ -73,10 +73,10 @@
     # (noctalia.cachix.org, modules/core/nix.nix) and both are built against
     # their own pinned nixpkgs — the price is one extra nixpkgs eval per
     # input (nixpkgs_2 + nixpkgs_3; three evals total with base).
-    noctalia.url = "github:noctalia-dev/noctalia/v5.7.0";
+    noctalia.url = "github:noctalia-dev/noctalia/v5.8.0";
     # Paired greetd greeter (own bundled wlroots compositor, no session
     # compositor needed): nixosModules.default imported in desktop-niri.nix.
-    noctalia-greeter.url = "github:noctalia-dev/noctalia-greeter/v1.7.2";
+    noctalia-greeter.url = "github:noctalia-dev/noctalia-greeter/v1.7.3";
   };
 
   outputs =
