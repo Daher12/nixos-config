@@ -62,6 +62,20 @@ let
     "file://${escapedPath} ${bookmark.label}";
 
   gtkBookmarksText = lib.concatStringsSep "\n" (map mkGtkBookmarkLine allBookmarks) + "\n";
+
+  # FluentBird userChrome theme (MIT, upstream rev pinned). Not an addon —
+  # a plain CSS tree: userChrome.css @imports custom.css and references the
+  # icon dirs by relative path, so the whole tree must sit in the profile's
+  # chrome/ dir. custom.css is deliberately unmanaged: it is the theme's
+  # runtime-tweaks file, editable live and persisted with the profile; the
+  # @import no-ops while the file is absent. Linux gets no Windows-Mica
+  # translucency (upstream README: untested there, otherwise functional).
+  fluentbird = pkgs.fetchFromGitHub {
+    owner = "Deathbyteacup";
+    repo = "fluentbird";
+    rev = "9364f2bc7334caa567d1f048c4c331424a9fead0";
+    hash = "sha256-WYYKYp7AcFG/d7mi8BzpnCk5p6cqvzUdGsZsBa3BEts=";
+  };
 in
 {
   imports = [
@@ -138,6 +152,13 @@ in
           ".local/share/keyrings"
           ".config/mozilla/firefox"
           ".config/BraveSoftware/Brave-Browser"
+          # Thunderbird (programs.thunderbird below): profile + mail store,
+          # incl. logins.json/key4.db — credential-bearing, hence 0700.
+          {
+            directory = ".thunderbird";
+            mode = "0700";
+          }
+          ".cache/thunderbird"
           # Noctalia (niri attr, home/noctalia.nix): the GUI settings layer
           # (~/.local/state/noctalia/settings.toml — wins over the Nix
           # config.toml, which is a store symlink and needs no entry),
@@ -294,6 +315,12 @@ in
           defaultApplications = {
             "x-scheme-handler/zcode" = [ "zcode.desktop" ];
             "x-scheme-handler/obsidian" = [ "obsidian.desktop" ];
+            # Mail handler pins: mimeapps.list is a store symlink, so
+            # Thunderbird's own "set as default" can never persist — these
+            # lines are the declarative replacement (and the reason
+            # mail.shell.checkDefaultClient is disabled below).
+            "x-scheme-handler/mailto" = [ "thunderbird.desktop" ];
+            "message/rfc822" = [ "thunderbird.desktop" ];
             "text/plain" = [ textEditor ];
             "text/markdown" = [ textEditor ];
             "text/csv" = [ textEditor ];
@@ -352,6 +379,11 @@ in
     # German path keeps working as a symlink into it.
     home.file."Öffentlich".source = config.lib.file.mkOutOfStoreSymlink "${homeDir}/public";
 
+    # FluentBird (fluentbird source binding above) → Thunderbird profile.
+    home.file.".thunderbird/default/chrome/userChrome.css".source = "${fluentbird}/userChrome.css";
+    home.file.".thunderbird/default/chrome/Icons".source = "${fluentbird}/Icons";
+    home.file.".thunderbird/default/chrome/Titlebar_Icons".source = "${fluentbird}/Titlebar_Icons";
+
     # Refresh the user desktop database after the obsidian.desktop entry
     # above is (re)linked: Chromium/Brave resolve protocol handlers through
     # mimeinfo.cache, not mimeapps.list, and nothing else on this system
@@ -359,6 +391,29 @@ in
     home.activation.obsidianDesktopDb = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       ${pkgs.desktop-file-utils}/bin/update-desktop-database "${config.xdg.dataHome}/applications"
     '';
+
+    programs.thunderbird = {
+      enable = true;
+
+      # Same wrapper mechanism as programs.firefox.policies
+      # (home/browsers.nix): a non-empty policies set overrides the package
+      # with extraPolicies.
+      policies.DisableTelemetry = true;
+
+      profiles.default = {
+        isDefault = true;
+        settings = {
+          # The "not the default mail client" prompt can never persist its
+          # answer (mimeapps.list is a store symlink) — the mailto pin above
+          # is the declarative replacement.
+          "mail.shell.checkDefaultClient" = false;
+          # FluentBird (home.file chrome entries below) is a userChrome
+          # theme; without this pref Thunderbird ignores profile chrome
+          # stylesheets entirely.
+          "toolkit.legacyUserProfileCustomizations.stylesheets" = true;
+        };
+      };
+    };
 
     browsers = {
       firefox.enable = true;
