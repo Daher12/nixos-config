@@ -177,6 +177,12 @@
     # nas + brave enables come from profiles/laptop.nix (fleet laptop
     # baseline).
 
+    # IPv6 large-packet blackhole (direction undetermined) on the
+    # Telekom<->Microsoft transit path: TLS to the Outlook login CDN hangs
+    # mid-session, intermittently; route those prefixes onto IPv4.
+    # Rationale in the module.
+    microsoft-v6-avoid.enable = true;
+
     desktop-gnome.autoLogin = true; # only effective in the yoga-gnome attr (GDM)
 
     onlyoffice = {

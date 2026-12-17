@@ -9,6 +9,7 @@
     ./impermanence.nix
     ./kernel.nix
     ./litellm.nix
+    ./microsoft-v6-avoid.nix
     ./mnamer.nix
     ./nas.nix
     ./network-optimization.nix
