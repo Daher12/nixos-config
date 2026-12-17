@@ -9,11 +9,9 @@
 # unreachable makes every client fail over to IPv4 instantly (all
 # Microsoft endpoints have v4; measured equally fast — 0.07s vs ∞ TLS).
 # Always-on beats probe-gating: the blackhole appears and disappears
-# mid-session. No timer on purpose: these routes are device-less and, as
-# far as we know, NetworkManager does not flush routes it did not create
-# (untested premise — verify once post-switch: `sudo systemctl restart
-# NetworkManager; ip -6 route show type unreachable`; if it ever fails,
-# the symptom is simply the hang returning).
+# mid-session. No timer on purpose: these routes are device-less and
+# NetworkManager does not flush routes it did not create (verified live
+# 2026-12-17: restart NetworkManager → routes survive).
 {
   config,
   lib,
