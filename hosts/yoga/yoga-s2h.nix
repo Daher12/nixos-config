@@ -299,8 +299,16 @@
     # first so a frozen instance cannot collide.
     schedule_hibernate() {
       echo hibernate > "$DECISION_FILE"
-      systemctl stop yoga-s2h-hibernate.timer yoga-s2h-hibernate.service 2>/dev/null \
-        || log "WARNING: could not stop a stale yoga-s2h-hibernate unit"
+      # Stop leftovers of a previous window in any load state (is-active
+      # misses activating/deactivating). Skip not-found units: bare `stop`
+      # returns rc 5 there and would warn on every clean hand-off. The
+      # .timer name is a leftover of the pre-2026-12-15 design but is
+      # still stopped defensively — a frozen instance of it triggered the
+      # original "already loaded" collision.
+      for u in yoga-s2h-hibernate.timer yoga-s2h-hibernate.service; do
+        [ "$(systemctl show -p LoadState --value "$u" 2>/dev/null)" = "not-found" ] && continue
+        systemctl stop "$u" || log "WARNING: could not stop stale $u"
+      done
       if systemd-run --collect --unit=yoga-s2h-hibernate -- /etc/systemd/system-sleep/yoga-s2h hibernate; then
         log "hibernate handed to a transient unit (logind refuses in-hook requests)"
       else

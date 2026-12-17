@@ -642,7 +642,7 @@ reset_state
 set_deadline_rel -30
 run_hook post suspend
 assert_order "D8 stops a stale hibernate unit before starting a new one" \
-  "^systemctl stop yoga-s2h-hibernate.timer yoga-s2h-hibernate.service$" \
+  "^systemctl stop yoga-s2h-hibernate.service$" \
   "^systemd-run --collect --unit=yoga-s2h-hibernate -- /etc/systemd/system-sleep/yoga-s2h hibernate$"
 assert_no_call "D8 no --on-active timer on the hibernate unit" "unit=yoga-s2h-hibernate.*on-active"
 
