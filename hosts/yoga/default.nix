@@ -316,8 +316,8 @@
   # --- Swap ---
   # Disk-backed overflow via features.swapfile (pattern + rationale in the
   # module). /var/lib/swap is on /persist so the file survives root reset;
-  # btrfs mkswapfile keeps it NOCOW-safe under compress-force=zstd. 16G for
-  # hibernation-image headroom.
+  # btrfs mkswapfile keeps it NOCOW-safe (NODATACOW also excludes the file
+  # from compression). 16G for hibernation-image headroom.
   features.swapfile = {
     enable = true;
     sizeMiB = 16 * 1024;
@@ -541,6 +541,9 @@
       directories = [
         "/etc/NetworkManager/system-connections"
         "/var/log"
+        # btrfs-scrub keeps its status/resume position here (services.btrfs.
+        # autoScrub); without persistence a scrub forgets progress on reboot.
+        "/var/lib/btrfs"
         "/var/lib/bluetooth"
         "/var/lib/iwd"
         "/var/lib/nixos"

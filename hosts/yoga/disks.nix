@@ -1,9 +1,11 @@
 _: # No arguments used in this module
 let
   # noatime implies nodiratime; space_cache=v2 and the ssd allocator hint
-  # are kernel defaults (the extra flags were dropped 2026-10-24).
+  # are kernel defaults (the extra flags were dropped 2026-10-24). compress
+  # (not compress-force) skips incompressible data — VM images and media are
+  # already compressed and would only burn CPU (switched 2026-12-17).
   btrfsOpts = [
-    "compress-force=zstd:1"
+    "compress=zstd:1"
     "noatime"
     "discard=async"
   ];
