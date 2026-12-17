@@ -338,7 +338,7 @@ The root filesystem uses **split Btrfs subvolumes**:
 ```
 Btrfs top-level (subvolid=5)
 ├── @           → mounted at /      — wiped on every boot
-├── @blank      → template snapshot — read-only, never mounted
+├── @blank      → empty template — read-only, never mounted
 ├── @nix        → mounted at /nix   — persistent
 └── @persist    → mounted at /persist — persistent
 ```
@@ -352,19 +352,23 @@ Btrfs top-level (subvolid=5)
 
 All persistent data lives on `/persist`. The `@` subvolume contains only the NixOS skeleton (symlinks into `/nix/store`, mount-point dirs, `/etc` files from `environment.persistence`).
 
-**Required `@blank` directories:** `nix persist boot home etc tmp var var/log var/lib var/lib/sops-nix var/lib/sbctl`
+**Required `@blank` directories:** `nix persist boot home etc tmp var var/log var/lib var/lib/sops-nix var/lib/sbctl` (`tmp` created with mode 1777)
 
 **Two persistence scopes:**
 - `/persist/system` — system state: service data (`/var/lib/*`), SSH keys, NetworkManager, machine-id
 - `/persist` — user home dirs: desktop folders, config repos
 
-**Adding a new Btrfs subvolume under `/`:** Add the mount-point dir to the validation list in `modules/features/impermanence.nix`, then update `@blank`:
+**Adding a new Btrfs subvolume under `/`:** Add the mount-point dir to the validation list in `modules/features/impermanence.nix`, then update `@blank` (scratch mount `/tmp/btrfs-top`, like `install.sh` — never `/mnt`, the NAS automount lives under `/mnt/nas`). Rebuild `@blank` **empty**: snapshotting the running `@` into the template would bake that session's leftovers into every future boot (`install.sh` only gets away with it at install time, where it has just populated the pristine skeleton itself):
 ```sh
-sudo mount -t btrfs -o subvolid=5 /dev/mapper/cryptroot /mnt
-sudo btrfs subvolume snapshot -r /mnt/@ /mnt/@blank-tmp
-sudo btrfs subvolume delete /mnt/@blank
-sudo mv /mnt/@blank-tmp /mnt/@blank
-sudo umount /mnt
+sudo mkdir -p /tmp/btrfs-top
+sudo mount -t btrfs -o subvolid=5 /dev/mapper/cryptroot /tmp/btrfs-top
+sudo btrfs subvolume create /tmp/btrfs-top/@blank-new
+sudo mkdir -p /tmp/btrfs-top/@blank-new/{nix,persist,boot,home,etc,tmp,var,var/log,var/lib,var/lib/sops-nix,var/lib/sbctl}
+sudo chmod 1777 /tmp/btrfs-top/@blank-new/tmp
+sudo btrfs subvolume delete /tmp/btrfs-top/@blank    # skip if already gone
+sudo mv /tmp/btrfs-top/@blank-new /tmp/btrfs-top/@blank
+sudo btrfs property set -ts /tmp/btrfs-top/@blank ro true
+sudo umount /tmp/btrfs-top
 ```
 
 **Initrd constraint:** The rollback script runs in the systemd initrd. The module guarantees exactly `btrfs`, `mount`, `umount`, `chmod`, `mkdir` via `boot.initrd.systemd.storePaths` (`modules/features/impermanence.nix`) — write the script against those. Note that on 26.05 the systemd initrd *also* ships coreutils/systemd userspace by default (`initrdBin`), so more is available in practice, but don't rely on it; stick to the guaranteed set (plus bash builtins for control flow — no `grep`, `awk`, `sed`, `find`, `ls`).
@@ -597,11 +601,15 @@ The second half of the 2026-09-30 NAT incident: `inet nixos-fw` has policy drop 
 
 ### Boot fails — "missing template snapshot"
 
-`@blank` deleted or corrupted. From initrd emergency shell:
+`@blank` deleted or corrupted. From initrd emergency shell — rebuild it **empty**, never from `@` (that would carry the failed session's leftovers into every future boot):
 ```sh
 mount -t btrfs -o subvolid=5 /dev/mapper/cryptroot /mnt
-btrfs subvolume show /mnt/@          # check if @ still exists
-btrfs subvolume snapshot -r /mnt/@ /mnt/@blank  # recreate from @
+btrfs subvolume show /mnt/@          # diagnostic: is @ itself intact?
+btrfs subvolume delete /mnt/@blank   # an error here is fine if already gone
+btrfs subvolume create /mnt/@blank
+mkdir -p /mnt/@blank/nix /mnt/@blank/persist /mnt/@blank/boot /mnt/@blank/home /mnt/@blank/etc /mnt/@blank/tmp /mnt/@blank/var/log /mnt/@blank/var/lib/sops-nix /mnt/@blank/var/lib/sbctl
+chmod 1777 /mnt/@blank/tmp
+btrfs property set -ts /mnt/@blank ro true
 umount /mnt
 exit
 ```
@@ -618,11 +626,14 @@ exit
 
 ### Boot fails — "missing required path"
 
-A directory is missing from `@blank` (partition layout changed without template update). From initrd emergency shell:
+A directory is missing from `@blank` (partition layout changed without template update). From initrd emergency shell — recreate the empty template with the required dir list (see "Required `@blank` directories" above):
 ```sh
 mount -t btrfs -o subvolid=5 /dev/mapper/cryptroot /mnt
 btrfs subvolume delete /mnt/@blank
-btrfs subvolume snapshot -r /mnt/@ /mnt/@blank
+btrfs subvolume create /mnt/@blank
+mkdir -p /mnt/@blank/nix /mnt/@blank/persist /mnt/@blank/boot /mnt/@blank/home /mnt/@blank/etc /mnt/@blank/tmp /mnt/@blank/var/log /mnt/@blank/var/lib/sops-nix /mnt/@blank/var/lib/sbctl
+chmod 1777 /mnt/@blank/tmp
+btrfs property set -ts /mnt/@blank ro true
 umount /mnt
 exit
 ```
