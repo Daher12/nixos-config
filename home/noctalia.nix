@@ -48,18 +48,26 @@ let
   kbdLed = "platform::kbd_backlight"; # max_brightness 2 on this machine
 
   kbdOffScript = pkgs.writeShellScript "noctalia-kbd-off" ''
-    export PATH=${pkgs.brightnessctl}/bin:${pkgs.coreutils}/bin
+    export PATH=${
+      lib.makeBinPath [
+        pkgs.brightnessctl
+        pkgs.coreutils
+      ]
+    }
     # Zero the keyboard backlight, saving the current level first. Only a
     # non-zero level is saved so a double fire (idle timer + session-locked
     # hook on lock/suspend paths) never records 0 as the resting level.
     cur=$(brightnessctl -d ${kbdLed} get)
-    [ "$cur" != "0" ] && printf '%s' "$cur" > "''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/noctalia-kbd-bright"
+    # -n: a failed `brightnessctl get` leaves cur empty; saving that would
+    # make the restore run `set ""` and leave the keyboard dark.
+    [ -n "$cur" ] && [ "$cur" != "0" ] && printf '%s' "$cur" > "''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/noctalia-kbd-bright"
     brightnessctl -d ${kbdLed} set 0
   '';
 
   kbdRestoreScript = pkgs.writeShellScript "noctalia-kbd-restore" ''
-    export PATH=${config.programs.noctalia.package}/bin:${
+    export PATH=${
       lib.makeBinPath [
+        config.programs.noctalia.package
         pkgs.brightnessctl
         pkgs.coreutils
         pkgs.gnugrep
@@ -71,11 +79,19 @@ let
       exit 0
     fi
     saved=$(cat "''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/noctalia-kbd-bright" 2>/dev/null || echo 1)
+    # Empty or non-numeric (a file left by the unguarded off-script after a
+    # failed read) would run `set ""`: fall back to level 1.
+    [[ "$saved" =~ ^[0-9]+$ ]] || saved=1
     brightnessctl -d ${kbdLed} set "$saved"
   '';
 
   suspendByPowerScript = pkgs.writeShellScript "noctalia-suspend-by-power" ''
-    export PATH=${config.programs.noctalia.package}/bin:${pkgs.is-on-ac}/bin
+    export PATH=${
+      lib.makeBinPath [
+        config.programs.noctalia.package
+        pkgs.is-on-ac
+      ]
+    }
     # Battery/AC idle-suspend split: 25 min on battery, 90 min on AC.
     # config-set persists exactly this one key into the state layer —
     # accepted trade-off; hooks.started re-derives it at every shell
@@ -108,6 +124,28 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # lockscreen_widgets below is a verbatim widget-editor harvest for ONE
+    # logical panel: eDP-1, 3072x1920 @ scale 2 => 1536x960. Guard the
+    # duplication — if the panel entry stops describing exactly that, the
+    # harvested cx/cy/placement values are wrong and need a re-harvest in
+    # the editor, not a silent misplacement.
+    assertions =
+      let
+        panel = lib.head config.desktop.monitors;
+        mode = builtins.match "([0-9]+)x([0-9]+)@[0-9.]+" panel.mode;
+      in
+      lib.optionals (config.desktop.monitors != [ ]) [
+        {
+          assertion =
+            panel.output == "eDP-1"
+            && panel.scale == "2"
+            && mode != null
+            && builtins.elemAt mode 0 == "3072"
+            && builtins.elemAt mode 1 == "1920";
+          message = "noctalia: lockscreen_widgets geometry is harvested for eDP-1 at 3072x1920 scale 2 (1536x960 logical, cx 768) but desktop.monitors head is ${panel.output} / ${panel.mode} / scale ${panel.scale} — re-harvest the lockscreen widgets in the Noctalia editor";
+        }
+      ];
+
     # Lucid's Google Sans Flex for the shell UI (fc scans
     # ~/.local/share/fonts).
     xdg.dataFile."fonts/noctalia/GoogleSansFlex.ttf".source = googleSansFlex;
