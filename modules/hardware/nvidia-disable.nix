@@ -5,7 +5,7 @@ let
 in
 {
   options.hardware.nvidia-disable = {
-    enable = lib.mkEnableOption "completely disable Nvidia GPU";
+    enable = lib.mkEnableOption "removal of the Nvidia dGPU";
   };
 
   config = lib.mkIf cfg.enable {

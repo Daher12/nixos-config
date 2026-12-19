@@ -70,9 +70,9 @@
 
       # Prevent amdgpu from loading in initrd so simpledrm survives for
       # Plymouth (symptom if it regresses: the LUKS prompt shows an ~8s delay
-      # or falls back to text mode). lib.mkForce beats amd-gpu.nix and
-      # nixos-hardware yoga module. Preserves btrfs/dm_mod (LUKS); kvm/amd-kvm
-      # load at stage 2 — nothing virtualizes inside the initrd.
+      # or falls back to text mode). lib.mkForce pins the allowlist so no
+      # other module can add amdgpu here. Preserves btrfs/dm_mod (LUKS);
+      # kvm-amd loads at stage 2 — nothing virtualizes inside the initrd.
       kernelModules = lib.mkForce [
         "btrfs"
         "dm_mod"
