@@ -18,31 +18,53 @@ let
     nord9 = "#81A1C1";
   };
 
-  # The niri/Noctalia attr runs Rosé Pine end to end — the
-  # shell and GTK are Rosé Pine via home/noctalia.nix — so the terminal
-  # (foot there, kitty on the GNOME hosts), fzf and btop follow it
-  # there (main/dark variant only: the terminal never follows light/dark).
-  # Every other host stays Nord; the Nord values below are the ones they
-  # always had.
-  rosePineTerminal = config.desktop.noctalia.enable;
+  # Rosé Pine (main) palette — single source for foot, fzf and the btop
+  # theme (github.com/rose-pine/palette). Bare 6-digit hex: foot wants
+  # RRGGBB WITHOUT a "#", fzf/btop WITH — interpolate accordingly.
+  rosePine = {
+    base = "191724";
+    surface = "26233a";
+    overlay = "403d52";
+    highlightHigh = "524f67";
+    muted = "6e6a86";
+    subtle = "908caa";
+    text = "e0def4";
+    love = "eb6f92";
+    gold = "f6c177";
+    rose = "ebbcba";
+    pine = "31748f";
+    foam = "9ccfd8";
+    iris = "c4a7e7";
+  };
+
+  # ONE flag decides the whole terminal stack: the niri attr runs Rosé
+  # Pine across foot, fzf and btop (shell + GTK via home/noctalia.nix,
+  # pushed on by the desktop-niri profile), while GNOME attrs keep Nord
+  # across kitty, fzf and btop (main/dark variant only: the terminal
+  # never follows light/dark). Every other host stays Nord; the Nord
+  # values above are the ones they always had. (Was
+  # desktop.noctalia.enable until 2026-12-19 — foot gated on niri while
+  # fzf/btop followed noctalia, which would split the stack if the two
+  # flags ever diverged.)
+  rosePineTerminal = config.desktop.niri.enable;
 
   # fzf option-string roles, per palette. hl+/marker get rose/gold on
   # Rosé Pine for a touch of color; Nord keeps its single-accent mapping.
   fzfColors =
     if rosePineTerminal then
       {
-        bg = "#191724"; # base
-        bgPlus = "#403d52"; # highlight med
-        spinner = "#c4a7e7"; # iris
-        hl = "#6e6a86"; # muted
-        fg = "#e0def4"; # text
-        header = "#6e6a86"; # muted
-        info = "#c4a7e7"; # iris
-        pointer = "#c4a7e7"; # iris
-        marker = "#f6c177"; # gold
-        fgPlus = "#e0def4"; # text
-        prompt = "#c4a7e7"; # iris
-        hlPlus = "#ebbcba"; # rose
+        bg = "#${rosePine.base}";
+        bgPlus = "#${rosePine.overlay}";
+        spinner = "#${rosePine.iris}";
+        hl = "#${rosePine.muted}";
+        fg = "#${rosePine.text}";
+        header = "#${rosePine.muted}";
+        info = "#${rosePine.iris}";
+        pointer = "#${rosePine.iris}";
+        marker = "#${rosePine.gold}";
+        fgPlus = "#${rosePine.text}";
+        prompt = "#${rosePine.iris}";
+        hlPlus = "#${rosePine.rose}";
       }
     else
       {
@@ -60,151 +82,200 @@ let
         hlPlus = nord.nord9;
       };
 
-  # Rosé Pine (main) btop theme, verbatim from upstream
-  # github.com/rose-pine/btop (rose-pine.theme, MIT). Vendored because btop
-  # 1.4.8 ships no rose-pine theme (nord is the only one of the pair in
-  # share/btop/themes); btop's color_theme accepts a full path.
-  rosePineBtopTheme = pkgs.writeText "rose-pine.theme" ''
+  # fzf --color spec, keys spelled the way fzf expects them ("bg+" etc.);
+  # rendered as one comma-joined --color=... value (2026-12-19: replaces
+  # the printf-with-backslash-continuations in the fish init).
+  fzfColorSpec = {
+    "bg+" = fzfColors.bgPlus;
+    "fg+" = fzfColors.fgPlus;
+    "hl+" = fzfColors.hlPlus;
+  }
+  // {
+    inherit (fzfColors)
+      bg
+      fg
+      header
+      hl
+      info
+      marker
+      pointer
+      prompt
+      spinner
+      ;
+  };
+
+  fzfOpts =
+    "--color=" + lib.concatStringsSep "," (lib.mapAttrsToList (k: v: "${k}:${v}") fzfColorSpec);
+
+  # foot needs the Mono cut spelled out (kitty resolves it from the
+  # proportional family name itself); the shared fontSize/fontFamily
+  # options below feed both terminals (2026-12-19: were kitty-only).
+  footFontFamily =
+    if lib.hasSuffix " Mono" cfg.fontFamily then cfg.fontFamily else "${cfg.fontFamily} Mono";
+
+  # Rosé Pine (main) btop theme — values verbatim from upstream
+  # github.com/rose-pine/btop (rose-pine.theme, MIT), hexes interpolated
+  # from rosePine above. Delivered via HM's programs.btop.themes
+  # (~/.config/btop/themes/rose-pine.theme): btop's color_theme matches
+  # only FILENAMES inside its theme dirs — an absolute store path in
+  # color_theme silently fell back to the Default theme (proven against
+  # btop 1.4.8's Theme::setTheme + a live strace on yoga, 2026-12-19:
+  # the previous full-path setting never actually loaded). btop 1.4.8
+  # ships no rose-pine theme (nord is the only one of the pair in
+  # share/btop/themes).
+  rosePineBtopTheme = ''
     # Main background, empty for terminal default, need to be empty if you want transparent background
-    theme[main_bg]="#191724"
+    theme[main_bg]="#${rosePine.base}"
     # Base
 
     # Main text color
-    theme[main_fg]="#e0def4"
+    theme[main_fg]="#${rosePine.text}"
     # Text
 
     # Title color for boxes
-    theme[title]="#908caa"
+    theme[title]="#${rosePine.subtle}"
     # Subtle
 
     # Highlight color for keyboard shortcuts
-    theme[hi_fg]="#e0def4"
+    theme[hi_fg]="#${rosePine.text}"
     # Text
 
     # Background color of selected item in processes box
-    theme[selected_bg]="#524f67"
+    theme[selected_bg]="#${rosePine.highlightHigh}"
     # HL High
 
     # Foreground color of selected item in processes box
-    theme[selected_fg]="#f6c177"
+    theme[selected_fg]="#${rosePine.gold}"
     # Gold
 
     # Color of inactive/disabled text
-    theme[inactive_fg]="#403d52"
+    theme[inactive_fg]="#${rosePine.overlay}"
     # HL Med
 
     # Color of text appearing on top of graphs, i.e uptime and current network graph scaling
-    theme[graph_text]="#9ccfd8"
+    theme[graph_text]="#${rosePine.foam}"
     # Foam
 
     # Background color of the percentage meters
-    theme[meter_bg]="#9ccfd8"
+    theme[meter_bg]="#${rosePine.foam}"
     # Foam
 
     # Misc colors for processes box including mini cpu graphs, details memory graph and details status text
-    theme[proc_misc]="#c4a7e7"
+    theme[proc_misc]="#${rosePine.iris}"
     # Iris
 
     # Cpu box outline color
-    theme[cpu_box]="#ebbcba"
+    theme[cpu_box]="#${rosePine.rose}"
     # Rose
 
     # Memory/disks box outline color
-    theme[mem_box]="#31748f"
+    theme[mem_box]="#${rosePine.pine}"
     # Pine
 
     # Net up/down box outline color
-    theme[net_box]="#c4a7e7"
+    theme[net_box]="#${rosePine.iris}"
     # Iris
 
     # Processes box outline color
-    theme[proc_box]="#eb6f92"
+    theme[proc_box]="#${rosePine.love}"
     # Love
 
     # Box divider line and small boxes line color
-    theme[div_line]="#6e6a86"
+    theme[div_line]="#${rosePine.muted}"
     # Muted
 
     # Temperature graph colors
-    theme[temp_start]="#ebbcba"
+    theme[temp_start]="#${rosePine.rose}"
     # Rose
-    theme[temp_mid]="#f6c177"
+    theme[temp_mid]="#${rosePine.gold}"
     # Gold
-    theme[temp_end]="#eb6f92"
+    theme[temp_end]="#${rosePine.love}"
     # Love
 
     # CPU graph colors
-    theme[cpu_start]="#f6c177"
+    theme[cpu_start]="#${rosePine.gold}"
     # Gold
-    theme[cpu_mid]="#ebbcba"
+    theme[cpu_mid]="#${rosePine.rose}"
     # Rose
-    theme[cpu_end]="#eb6f92"
+    theme[cpu_end]="#${rosePine.love}"
     # Love
 
     # Mem/Disk free meter
     # all love
-    theme[free_start]="#eb6f92"
-    theme[free_mid]="#eb6f92"
-    theme[free_end]="#eb6f92"
+    theme[free_start]="#${rosePine.love}"
+    theme[free_mid]="#${rosePine.love}"
+    theme[free_end]="#${rosePine.love}"
 
     # Mem/Disk cached meter
     # all iris
-    theme[cached_start]="#c4a7e7"
-    theme[cached_mid]="#c4a7e7"
-    theme[cached_end]="#c4a7e7"
+    theme[cached_start]="#${rosePine.iris}"
+    theme[cached_mid]="#${rosePine.iris}"
+    theme[cached_end]="#${rosePine.iris}"
 
     # Mem/Disk available meter
     # all pine
-    theme[available_start]="#31748f"
-    theme[available_mid]="#31748f"
-    theme[available_end]="#31748f"
+    theme[available_start]="#${rosePine.pine}"
+    theme[available_mid]="#${rosePine.pine}"
+    theme[available_end]="#${rosePine.pine}"
 
     # Mem/Disk used meter
     # all rose
-    theme[used_start]="#ebbcba"
-    theme[used_mid]="#ebbcba"
-    theme[used_end]="#ebbcba"
+    theme[used_start]="#${rosePine.rose}"
+    theme[used_mid]="#${rosePine.rose}"
+    theme[used_end]="#${rosePine.rose}"
 
     # Download graph colors
     # Pine for start, foam for the rest
-    theme[download_start]="#31748f"
-    theme[download_mid]="#9ccfd8"
-    theme[download_end]="#9ccfd8"
+    theme[download_start]="#${rosePine.pine}"
+    theme[download_mid]="#${rosePine.foam}"
+    theme[download_end]="#${rosePine.foam}"
 
     # Upload graph colors
-    theme[upload_start]="#ebbcba"
+    theme[upload_start]="#${rosePine.rose}"
     # Rose for start
-    theme[upload_mid]="#eb6f92"
+    theme[upload_mid]="#${rosePine.love}"
     # Love for mid and end
-    theme[upload_end]="#eb6f92"
+    theme[upload_end]="#${rosePine.love}"
 
     # Process box color gradient for threads, mem and cpu usage
-    theme[process_start]="#31748f"
+    theme[process_start]="#${rosePine.pine}"
     # Pine
-    theme[process_mid]="#9ccfd8"
+    theme[process_mid]="#${rosePine.foam}"
     # Foam for mid and end
-    theme[process_end]="#9ccfd8"
+    theme[process_end]="#${rosePine.foam}"
   '';
 in
 {
   options.programs.terminal = {
+    # Shared terminal font (both terminals — foot appends the " Mono"
+    # cut, kitty uses the family as-is). 2026-12-19: lifted from
+    # programs.terminal.kitty.*, which only reached kitty while foot
+    # hardcoded its font.
+    fontSize = lib.mkOption {
+      type = lib.types.int;
+      default = 11;
+      description = "Font size";
+    };
+
+    fontFamily = lib.mkOption {
+      type = lib.types.str;
+      default = "CaskaydiaCove Nerd Font";
+      description = "Font family";
+    };
+
+    foot = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Enable foot as the niri-session terminal (still gated on desktop.niri.enable)";
+      };
+    };
+
     kitty = {
       enable = lib.mkOption {
         type = lib.types.bool;
         default = true;
         description = "Enable Kitty terminal (single-instance wrapped)";
-      };
-
-      fontSize = lib.mkOption {
-        type = lib.types.int;
-        default = 11;
-        description = "Font size";
-      };
-
-      fontFamily = lib.mkOption {
-        type = lib.types.str;
-        default = "CaskaydiaCove Nerd Font";
-        description = "Font family";
       };
     };
 
@@ -263,8 +334,8 @@ in
         # noctalia attr were dead and were removed 2026-11-08.)
         themeFile = "Nord";
         settings = {
-          font_family = cfg.kitty.fontFamily;
-          font_size = cfg.kitty.fontSize;
+          font_family = cfg.fontFamily;
+          font_size = cfg.fontSize;
           hide_window_decorations = "yes";
           shell = "fish --login --interactive";
           scrollback_lines = 10000;
@@ -286,8 +357,9 @@ in
     # ~150-300MB), `--server` daemon = instant window open (Mod+T spawns
     # footclient, home/niri.nix), best-in-class fractional-scale and damage
     # handling at 120Hz. Trade-offs: no ligatures, plain foot.ini.
-    # Theming: Rosé Pine main palette (verbatim upstream hexes — foot-only;
-    # the kitty block on the GNOME attrs uses Nord), same font; foot
+    # Theming: Rosé Pine main palette from the shared rosePine attrset
+    # above (the same hexes feed fzf + btop; the kitty block on the GNOME
+    # attrs uses Nord), same font; foot
     # draws FULLY OPAQUE and sits under the compositor rule in
     # home/niri.nix (opacity 0.75 + xray blur) — user picked full frost
     # after trialing plain client-side translucency. Known trade-off:
@@ -309,7 +381,7 @@ in
     # - `dpi-aware=no` = font size in LOGICAL px (kitty parity); foot's
     #   default `auto` sizes pt against physical DPI — 2x too tall at this
     #   panel's scale 2.
-    (lib.mkIf config.desktop.niri.enable {
+    (lib.mkIf (config.desktop.niri.enable && cfg.foot.enable) {
       programs.foot = {
         enable = true;
 
@@ -319,7 +391,9 @@ in
 
         settings = {
           main = {
-            font = "CaskaydiaCove Nerd Font Mono:size=11";
+            # Shared font options (programs.terminal.fontSize/fontFamily);
+            # foot needs the Mono cut spelled out (see footFontFamily).
+            font = "${footFontFamily}:size=${toString cfg.fontSize}";
             shell = "fish --login --interactive";
             # Kitty parity: font size in LOGICAL pixels. foot's default
             # `dpi-aware=auto` resolves pt against physical DPI — at this
@@ -332,8 +406,9 @@ in
 
           scrollback.lines = 10000;
 
-          # Rosé Pine main — github.com/rose-pine (foot's own palette; the
-          # kitty block above uses Nord on the GNOME attrs). Foot draws FULLY OPAQUE: the frost +
+          # Rosé Pine main — from the shared rosePine attrset (foot's own
+          # palette; the kitty block above uses Nord on the GNOME attrs).
+          # Foot draws FULLY OPAQUE: the frost +
           # transparency are compositor-owned, identical to kitty (the
           # kitty/foot window rule in home/niri.nix sets `opacity 0.75` +
           # xray blur) — one render stack for both terminals. User picked
@@ -341,31 +416,31 @@ in
           # trade-off (niri's focus-keyed frost sampling, pixel-proven
           # rounds 5-8) applies to foot the same as kitty.
           colors-dark = {
-            foreground = "e0def4";
-            background = "191724";
-            selection-foreground = "e0def4";
-            selection-background = "403d52";
-            urls = "c4a7e7";
+            foreground = rosePine.text;
+            background = rosePine.base;
+            selection-foreground = rosePine.text;
+            selection-background = rosePine.overlay;
+            urls = rosePine.iris;
             # Man-page order: <text-foreground> <cursor-block> (formal
             # definition; the page's own example mislabels it). Kitty
             # parity: dark 524f67 block, light e0def4 text.
-            cursor = "e0def4 524f67";
-            regular0 = "26233a";
-            regular1 = "eb6f92";
-            regular2 = "31748f";
-            regular3 = "f6c177";
-            regular4 = "9ccfd8";
-            regular5 = "c4a7e7";
-            regular6 = "ebbcba";
-            regular7 = "e0def4";
-            bright0 = "6e6a86";
-            bright1 = "eb6f92";
-            bright2 = "31748f";
-            bright3 = "f6c177";
-            bright4 = "9ccfd8";
-            bright5 = "c4a7e7";
-            bright6 = "ebbcba";
-            bright7 = "e0def4";
+            cursor = "${rosePine.text} ${rosePine.highlightHigh}";
+            regular0 = rosePine.surface;
+            regular1 = rosePine.love;
+            regular2 = rosePine.pine;
+            regular3 = rosePine.gold;
+            regular4 = rosePine.foam;
+            regular5 = rosePine.iris;
+            regular6 = rosePine.rose;
+            regular7 = rosePine.text;
+            bright0 = rosePine.muted;
+            bright1 = rosePine.love;
+            bright2 = rosePine.pine;
+            bright3 = rosePine.gold;
+            bright4 = rosePine.foam;
+            bright5 = rosePine.iris;
+            bright6 = rosePine.rose;
+            bright7 = rosePine.text;
           };
         };
       };
@@ -386,13 +461,9 @@ in
         interactiveShellInit = ''
           set -g fish_greeting
 
-          set -x FZF_DEFAULT_OPTS (printf "\
-            --color=bg+:%s,bg:%s,spinner:%s,hl:%s \
-            --color=fg:%s,header:%s,info:%s,pointer:%s \
-            --color=marker:%s,fg+:%s,prompt:%s,hl+:%s" \
-            "${fzfColors.bgPlus}" "${fzfColors.bg}" "${fzfColors.spinner}" "${fzfColors.hl}" \
-            "${fzfColors.fg}" "${fzfColors.header}" "${fzfColors.info}" "${fzfColors.pointer}" \
-            "${fzfColors.marker}" "${fzfColors.fgPlus}" "${fzfColors.prompt}" "${fzfColors.hlPlus}")
+          # Nix-built FZF_DEFAULT_OPTS (2026-12-19, was a printf with
+          # backslash continuations + trailing whitespace).
+          set -gx FZF_DEFAULT_OPTS '${fzfOpts}'
         '';
 
         plugins = [
@@ -416,12 +487,17 @@ in
       programs.btop = {
         enable = true;
         # nord ships with btop (share/btop/themes) — matches the terminal,
-        # bat and Hyprland-border palette. On the niri host color_theme
-        # takes the vendored Rosé Pine path instead (btop 1.4.8 ships no
-        # rose-pine theme; see rosePineBtopTheme above). Noctalia's own
-        # btop template output (noctalia.theme) stays unused — btop.conf
-        # is a read-only HM symlink it cannot rewrite.
-        settings.color_theme = if rosePineTerminal then toString rosePineBtopTheme else "nord";
+        # bat and GNOME-host palette. On the niri host color_theme selects
+        # the vendored Rosé Pine theme written by themes below
+        # (btop 1.4.8 ships no rose-pine theme; see rosePineBtopTheme for
+        # why the theme FILE is required — color_theme alone can't take a
+        # store path). Noctalia's own btop template output (noctalia.theme)
+        # stays unused — btop.conf is a read-only HM symlink it cannot
+        # rewrite.
+        themes = lib.mkIf rosePineTerminal {
+          rose-pine = rosePineBtopTheme;
+        };
+        settings.color_theme = if rosePineTerminal then "rose-pine" else "nord";
       };
     })
 
@@ -451,7 +527,7 @@ in
       programs.fzf = {
         enable = true;
         # All shell integrations off on purpose: the fish side is handled by
-        # the fzf-fish plugin + the hand-rolled FZF_DEFAULT_OPTS above
+        # the fzf-fish plugin + the Nix-built FZF_DEFAULT_OPTS above
         # (leaving the module default true would inject a SECOND fish init
         # snippet); zsh stays integration-free. The module just owns the
         # binary declaratively (audit 2026-11-18 — was a bare
@@ -471,10 +547,11 @@ in
         pkgs.sd
         pkgs.jq
         pkgs.ox
-        pkgs.grc
+        # grc/nvd/nix-output-monitor dropped 2026-12-19: grc's fish plugin
+        # was never wired (the bare binary colorizes nothing), and nh 4.5.2
+        # ships its own diffing (dix) + build monitor (rom) — nvd/nom are
+        # dead weight.
         pkgs.nh
-        pkgs.nvd
-        pkgs.nix-output-monitor
         pkgs.p7zip
         pkgs.unzip
       ];
