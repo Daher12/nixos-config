@@ -30,6 +30,15 @@ in
               mountOptions = [
                 "fmask=0077"
                 "dmask=0077"
+                # Automount: /boot was the last local mount every boot and
+                # gated local-fs.target -> sysinit.target -> the session. On
+                # 2026-12-18 the mount landed at 4.8 s into userspace, 2.9 s
+                # after its ESP fsck finished (1.8 s); an fsck->bluetoothd
+                # proxy showed the stall in 5 of 6 boots (2.3-4.0 s beyond the
+                # 0.3 s a fast boot takes). Cause not identified. Nothing at
+                # boot needs the ESP mounted; Lanzaboote and logind trigger it
+                # on first access.
+                "x-systemd.automount"
               ];
             };
           };
