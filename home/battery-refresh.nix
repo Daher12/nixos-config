@@ -12,23 +12,38 @@ let
   # desktop.monitors (defined below) even on GNOME-only attrs, so the first
   # entry with an explicit WxH@Hz mode is the internal panel in any session.
   monitors = config.desktop.monitors;
-  withRate = lib.filter (m: builtins.match ".+@[0-9.]+" m.mode != null) monitors;
+  # Null-safe panel lookup (2026-12-19): with `builtins.head` on an empty
+  # list, the let bindings THREW before the module system ever reached the
+  # assertions — the second assertion's `panel.scale` access masked the
+  # first one's helpful message. `findFirst ... null` keeps everything
+  # evaluatable; the assertions below then report properly.
+  panel = lib.findFirst (m: builtins.match ".+@[0-9.]+" m.mode != null) null monitors;
 
-  panel = builtins.head withRate;
-  modeParts = builtins.match "(.+)@([0-9.]+)" panel.mode;
+  modeParts = if panel != null then builtins.match "(.+)@([0-9.]+)" panel.mode else null;
   # Resolution part of the panel mode ("3072x1920@120" -> "3072x1920").
   # The GNOME backend greps it out of `gnome-monitor-config list` output
   # to find the panel's exact mode IDs; the niri backend uses it for the
   # resolution-only AC mode.
-  wxh = lib.head modeParts;
+  wxh = if modeParts != null then lib.head modeParts else "";
 
-  posParts = builtins.match "(-?[0-9]+)x(-?[0-9]+)" panel.position;
+  posParts = if panel != null then builtins.match "(-?[0-9]+)x(-?[0-9]+)" panel.position else null;
   posX = if posParts != null then lib.head posParts else "0";
   posY = if posParts != null then lib.elemAt posParts 1 else "0";
 
   # Integer part of the configured rate: both probes report rounded
   # integers, so `want` must be integer-shaped too.
-  panelHz = lib.head (builtins.match "([0-9]+)(\\.[0-9]+)?" (lib.elemAt modeParts 1));
+  panelHz =
+    if modeParts != null then
+      lib.head (builtins.match "([0-9]+)(\\.[0-9]+)?" (lib.elemAt modeParts 1))
+    else
+      "0";
+
+  # Placeholders for the null-panel case — only the assertions' messages
+  # matter then (they abort activation before any unit is built); without
+  # them the daemon derivations would throw on the null attribute access
+  # ahead of the assertions, just like the old `builtins.head`.
+  panelOutput = if panel != null then panel.output else "";
+  panelScale = if panel != null then panel.scale else "";
 
   # Shared loop logic: re-derive (power, lid[, ext]) every pollInterval
   # seconds, then compare the panel's ACTUAL refresh rate (probeFn) against
@@ -109,7 +124,7 @@ let
         fi
         have=$(current_hz) || have=""
         if [ -n "$have" ] && [ "$have" != "$want" ]; then
-          echo "battery-refresh: ${panel.output} at ''${have} Hz, restoring ''${want} Hz (''${pwr})" >&2
+          echo "battery-refresh: ${panelOutput} at ''${have} Hz, restoring ''${want} Hz (''${pwr})" >&2
           apply "$mode" || true
         fi
       fi
@@ -125,7 +140,9 @@ let
   # yields the integer Hz the shared loop compares. Apply uses niri's mode
   # grammar, which matches strings EXACTLY against the EDID list (three
   # decimals, so plain "@60" would never match): resolution-only "WxH"
-  # selects the highest rate (AC), the battery mode spells the full
+  # selects the highest rate (AC — the panel's @Hz in desktop.monitors
+  # must therefore BE that highest rate, or have != want would re-apply
+  # every poll), the battery mode spells the full
   # @N.000 form. `niri msg` exits non-zero on failure (no hyprctl-style
   # lying exit codes), so failed probes/applies retry on the next poll.
   niriDaemon = pkgs.writeShellApplication {
@@ -143,10 +160,10 @@ let
 
       ${daemonText
         ''
-          niri msg -j outputs | jq -r '.["${panel.output}"].modes[.["${panel.output}"].current_mode].refresh_rate / 1000 | round'
+          niri msg -j outputs | jq -r '.["${panelOutput}"].modes[.["${panelOutput}"].current_mode].refresh_rate / 1000 | round'
         ''
         ''
-          niri msg output "${panel.output}" mode "$1"
+          niri msg output "${panelOutput}" mode "$1"
         ''
         false
         wxh
@@ -194,8 +211,8 @@ let
           # WxH@rate token for the panel resolution, keep the first whose
           # rate rounds to the wanted integer Hz. No token -> the pipe
           # fails under pipefail -> non-zero -> the shared loop retries
-          # next poll. (GNOME 48+ replaces this tool with gdctl; same
-          # mode-ID grammar.)
+          # next poll. (GNOME 47+ replaces this tool with gdctl from
+          # mutter; same mode-ID grammar.)
           local id
           id=$(gnome-monitor-config list \
             | grep -o "${wxh}@[0-9.][0-9.]*" \
@@ -203,7 +220,7 @@ let
                 'select((split("@")[1] | tonumber | round) == ($hz | tonumber | round))' \
             | head -n1)
           [ -n "$id" ] || return 1
-          gnome-monitor-config set -L -p -M ${panel.output} -m "$id" -s ${panel.scale} -t normal -x ${posX} -y ${posY}
+          gnome-monitor-config set -L -p -M ${panelOutput} -m "$id" -s ${panelScale} -t normal -x ${posX} -y ${posY}
         ''
         true
         "${panelHz}"
@@ -230,7 +247,14 @@ in
           mode = lib.mkOption {
             type = lib.types.str;
             default = "preferred";
-            description = "Mode, e.g. preferred / 3072x1920@120";
+            description = ''
+              Mode, e.g. preferred / 3072x1920@120. When battery-refresh is
+              enabled, the panel entry (list head) must carry an explicit
+              WxH@Hz mode whose integer Hz is the panel's HIGHEST rate:
+              the niri AC mode is resolution-only WxH, which niri resolves
+              to the highest available rate — a lower @Hz here would never
+              match and the daemon would re-apply every poll.
+            '';
           };
           position = lib.mkOption {
             type = lib.types.str;
@@ -268,13 +292,15 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = withRate != [ ];
+        assertion = panel != null;
         message = "desktop.battery-refresh: desktop.monitors needs an entry with an explicit WxH@Hz mode (that entry is the panel definition for every session)";
       }
       {
         # The GNOME apply spells -s literally; "auto" (the monitors option
-        # default) would be an invalid gnome-monitor-config scale.
-        assertion = panel.scale != "auto";
+        # default) would be an invalid gnome-monitor-config scale. `->` is
+        # lazy in its right side, so panel.scale is only forced when a
+        # panel was actually found.
+        assertion = panel != null -> panel.scale != "auto";
         message = "desktop.battery-refresh: the panel entry (desktop.monitors head) needs an explicit scale — the GNOME backend passes it to gnome-monitor-config -s verbatim";
       }
     ];
