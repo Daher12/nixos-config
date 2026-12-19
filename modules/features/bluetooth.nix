@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  pkgs,
   ...
 }:
 
@@ -24,6 +25,57 @@ in
           # consumptions" — not worth it on battery-powered laptops.
         };
       };
+    };
+
+    # Hibernate resumes re-block the radio: 2026-12-10..18 bluetoothd logged
+    # "Failed to set mode: Blocked through rfkill (0x12)" 1-2 s after
+    # "hibernation exit" on 9 of 11 hibernate resumes, and never after an
+    # s2idle resume. At boot that block is the wanted state — the radio stays off
+    # until switched on from the desktop (Noctalia's toggle unblocks and powers
+    # it; a Naga Pro connected 2 s after a toggle on 2026-12-16) — so nothing
+    # unblocks at boot. Only carry a session's "on" across a hibernate:
+    # remember Powered before sleeping, re-apply after the wake.
+    # bluetoothctl BLOCKS FOREVER when org.bluez is not on D-Bus (the
+    # 2026-11-28 bt-unblock hung host-units-smoke at its 900 s boot timeout)
+    # — every call is time-boxed.
+    powerManagement.powerDownCommands = ''
+      if ${pkgs.coreutils}/bin/timeout 5 ${pkgs.bluez}/bin/bluetoothctl show 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q 'Powered: yes'; then
+        ${pkgs.coreutils}/bin/touch /run/bluetooth-was-on
+      else
+        ${pkgs.coreutils}/bin/rm -f /run/bluetooth-was-on
+      fi
+    '';
+
+    systemd.services.bluetooth-resume-power = {
+      description = "Re-power Bluetooth after resume when it was on before sleep";
+      after = [
+        "hibernate.target"
+        "bluetooth.service"
+      ];
+      wantedBy = [ "hibernate.target" ];
+      unitConfig = {
+        ConditionPathExists = "/run/bluetooth-was-on";
+        ConditionPathExistsGlob = "/sys/class/bluetooth/hci*";
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        TimeoutStartSec = "30s";
+      };
+      path = [
+        pkgs.coreutils
+        pkgs.gnugrep
+        pkgs.util-linux
+        pkgs.bluez
+      ];
+      script = ''
+        rfkill unblock bluetooth || true
+        i=0
+        while [ "$i" -lt 5 ] && ! timeout 5 bluetoothctl show 2>/dev/null | grep -q '^Controller'; do
+          sleep 1
+          i=$((i + 1))
+        done
+        timeout 10 bluetoothctl power on || true
+      '';
     };
 
     # No pairing agent here anymore. bt-agent (-c NoInputNoOutput, JustWorks
