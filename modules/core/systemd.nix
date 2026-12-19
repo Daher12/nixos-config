@@ -8,7 +8,8 @@
     };
     # 26.11: user.extraConfig was replaced by typed settings attrs.
     user.settings.Manager.DefaultTimeoutStopSec = "10s";
-    # Force-disable: no core dumps on desktop/laptop, no docs rebuild overhead
+    # Force-disable, fleet-wide: no core dumps on any host. Coupled: the
+    # kernel.core_pattern replacement in core/sysctl.nix keys off this.
     coredump.enable = lib.mkForce false;
   };
 

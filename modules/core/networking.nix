@@ -40,7 +40,12 @@ in
 
     # Laptop-only concern in practice: nix-media disables NetworkManager
     # (systemd-networkd + its own wait-online serve network-online.target
-    # there, e.g. for ntfy), so this mkForce is inert on the server.
-    systemd.services.NetworkManager-wait-online.wantedBy = lib.mkForce [ ];
+    # there, e.g. for ntfy). Gated on NetworkManager itself: an ungated
+    # definition — including a leaf-level `wantedBy = lib.mkIf …`, which
+    # still instantiates the unit submodule — emits a stub unit file for a
+    # service that does not exist on the server (verified 2026-12-19 by eval).
+    systemd.services.NetworkManager-wait-online = lib.mkIf config.networking.networkmanager.enable {
+      wantedBy = lib.mkForce [ ];
+    };
   };
 }

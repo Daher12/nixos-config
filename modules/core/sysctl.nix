@@ -15,7 +15,8 @@ in
 
   config =
     let
-      # mkDefault throughout, matching desktopSysctl (2026-12-10 review).
+      # mkDefault throughout (max_user_watches: mkOverride 900, see there),
+      # matching desktopSysctl (2026-12-10 review).
       serverSysctl = {
         "vm.swappiness" = lib.mkDefault 10;
         "vm.vfs_cache_pressure" = lib.mkDefault 50;
@@ -24,10 +25,12 @@ in
         # max_user_instances removed 2026-12-10: NixOS defaults it to 524288
         # (config/sysctl.nix) — the old 1024 was a regression against that
         # floor. somaxconn likewise dropped: the kernel defaults to 4096
-        # since 5.4. max_user_watches stays PLAIN on purpose: upstream pins
-        # its own 524288 with mkDefault, and an mkDefault here (same
-        # priority) would be a conflicting-definition eval error.
-        "fs.inotify.max_user_watches" = 1048576;
+        # since 5.4. max_user_watches sits at mkOverride 900: upstream pins
+        # its own 524288 with mkDefault (1000) — an mkDefault here would be
+        # a conflicting-definition eval error, and a PLAIN value would force
+        # hosts to reach for mkForce. 900 beats upstream and still loses to
+        # any plain host value.
+        "fs.inotify.max_user_watches" = lib.mkOverride 900 1048576;
         "net.ipv4.ip_local_port_range" = lib.mkDefault "10240 65535";
         # file-max floor for the many-open-files server workload, moved here
         # 2026-12-10: nothing in NixOS or systemd sets fs.file-max — the
@@ -51,7 +54,9 @@ in
         # exist — NixOS ships no /bin/false (only /bin/sh), and a missing
         # helper makes the kernel log a coredump-failure line per crash —
         # hence the absolute store path.
-        "kernel.core_pattern" = "|${pkgs.coreutils}/bin/false";
+        # mkIf = the explicit half of that coupling: a host that re-enables
+        # coredump gets upstream's systemd-coredump pipe pattern back.
+        "kernel.core_pattern" = lib.mkIf (!config.systemd.coredump.enable) "|${pkgs.coreutils}/bin/false";
       }
       // (if cfg.optimizeForServer then serverSysctl else desktopSysctl);
     };

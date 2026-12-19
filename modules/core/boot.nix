@@ -67,6 +67,9 @@ in
                   "bgrt"
                   "spinner"
                 ];
+                # Splash module the theme loads (bgrt and spinner are both
+                # two-step themes) — checked by the guard below.
+                module = if labelFree then "two-step" else cfg.plymouth.theme;
                 pluginSource = pkgs.buildEnv {
                   name = "plymouth-all-plugins";
                   paths = [ config.boot.plymouth.package ] ++ config.boot.plymouth.themePackages;
@@ -90,6 +93,15 @@ in
                     *) cp "$f" "$out/renderers/" ;;
                   esac
                 done
+                # Build-time guard: this override re-implements upstream's
+                # copy list (nixos/modules/system/boot/plymouth.nix). A
+                # nixpkgs bump that moves the plugin dir empties the globs
+                # above — fail the build instead of shipping a splash-less
+                # initrd. Upstream drift that ADDS files is not caught here.
+                { test -e "$out/${module}.so" && test -e "$out/details.so" && test -e "$out/renderers/drm.so"; } || {
+                  echo "ERROR: plymouth initrd plugins incomplete — upstream layout changed?" >&2
+                  exit 1
+                }
               ''
             );
           };
