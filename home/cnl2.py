@@ -45,7 +45,9 @@ LOG_LEVEL = getattr(
 PORT = int(os.environ.get("CNL2_PORT", "9666"))
 CLIPBOARD = os.environ.get("CNL2_CLIPBOARD", "auto")
 NOTIFY = os.environ.get("CNL2_NOTIFY", "1") != "0"
-LOG_PASSWORD = os.environ.get("CNL2_LOG_PASSWORD", "1") != "0"
+# Passwords in debug logs are opt-IN (2026-12-19): the default keeps them
+# out of the journal; set CNL2_LOG_PASSWORD=1 to debug a hoster.
+LOG_PASSWORD = os.environ.get("CNL2_LOG_PASSWORD", "0") == "1"
 IDLE_TIMEOUT = int(os.environ.get("CNL2_IDLE_TIMEOUT", "300"))
 # Store path from the unit; the CLI falls back to $PATH.
 OPENSSL = os.environ.get("CNL2_OPENSSL") or shutil.which("openssl")
@@ -56,8 +58,16 @@ MAX_BODY = 1024 * 1024
 
 JK_RE = re.compile(r"""return\s*\(?\s*['"]([0-9a-fA-F]+)['"]""")
 # 64-hex before 32-hex: AES-256 keys must not be matched as half-keys.
-HEX_RE = re.compile(r"[0-9a-fA-F]{64}|[0-9a-fA-F]{32}")
-URL_RE = re.compile(r"(?:[a-zA-Z][a-zA-Z0-9+.-]*://|magnet:)\S+")
+# Lookaround boundaries: a 33/65+ hex run must fail LOUDLY (no key), never
+# match a truncated 32/64-char prefix of itself and decrypt garbage with
+# a wrong key (2026-12-19 review).
+HEX_RE = re.compile(
+    r"(?<![0-9a-fA-F])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{32})(?![0-9a-fA-F])"
+)
+# Link schemes only (http/https/ftp/ftps + magnet): ANY visited page can
+# fire a capture, so arbitrary schemes (file:, smb:, custom OS handlers)
+# must never reach the clipboard (2026-12-19 review).
+URL_RE = re.compile(r"(?:(?:https?|ftps?)://|magnet:)\S+", re.I)
 CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]+")
 
 
@@ -139,10 +149,15 @@ def _strip_padding(plain):
 
 def decrypt(jk, crypted):
     key = parse_jk(jk)
-    raw = base64.b64decode(
-        crypted.replace(" ", "+").replace("-", "+").replace("_", "/"),
-        validate=False,
-    )
+    # Spaces are form-encoding artifacts (they stand for "+"); other
+    # whitespace is line-wrap noise. urlsafe variants map back, and a
+    # stripped "=" pad is restored (recoverable while len % 4 != 1 —
+    # beyond that the payload is genuinely corrupt and b64decode fails
+    # loudly, as before).
+    encoded = crypted.replace(" ", "+")
+    encoded = re.sub(r"\s+", "", encoded).replace("-", "+").replace("_", "/")
+    encoded += "=" * (-len(encoded) % 4)
+    raw = base64.b64decode(encoded, validate=False)
     if not raw or len(raw) % 16:
         raise ValueError("crypted is not a multiple of 16 bytes")
 
@@ -895,13 +910,33 @@ def _start_idle_watchdog(servers):
     watchdog.start()
 
 
+class JournalFormatter(logging.Formatter):
+    """Prefixes records with journald's <N> priority.
+
+    systemd sets SyslogLevelPrefix (default on) for unit stdout streams,
+    so `journalctl --user -t cnl2-decrypt -p warning` filters correctly;
+    direct CLI runs never use this formatter.
+    """
+
+    PRI = {logging.DEBUG: 7, logging.INFO: 6, logging.WARNING: 4, logging.ERROR: 3}
+
+    def format(self, record):
+        return f"<{self.PRI.get(record.levelno, 6)}>{super().format(record)}"
+
+
 def serve():
     STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-    logging.basicConfig(
-        level=LOG_LEVEL,
-        format="%(message)s",
-        stream=sys.stdout,
-    )
+    # Under systemd (INVOCATION_ID set) every line carries a <N> priority;
+    # manual runs (and the test battery, which greps plain lines) stay
+    # prefix-free.
+    handler = logging.StreamHandler(sys.stdout)
+    if os.environ.get("INVOCATION_ID"):
+        handler.setFormatter(JournalFormatter("%(message)s"))
+    else:
+        handler.setFormatter(logging.Formatter("%(message)s"))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    root.setLevel(LOG_LEVEL)
 
     inherited = _systemd_sockets()
     if inherited:

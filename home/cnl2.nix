@@ -60,7 +60,9 @@ in
       description = ''
         Journal verbosity. info logs one line per capture (plus warnings);
         debug adds every request line, preflight, per-URL and password
-        lines — use it when a hoster misbehaves.
+        lines — use it when a hoster misbehaves. Password lines stay
+        &lt;hidden&gt; unless CNL2_LOG_PASSWORD=1 is set in the
+        environment (opt-in, deliberately not an option).
       '';
     };
   };
@@ -150,6 +152,27 @@ in
           "AF_INET6"
           "AF_NETLINK"
         ];
+
+        # Hardening round 2026-12-19: `systemd-analyze --user security`
+        # scored 8.5 EXPOSED with just the block above. These are pure
+        # negative declarations — the script only talks on its inherited
+        # sockets, stdout and the clipboard helpers, so none of them
+        # should bite. AF_NETLINK stays until a live click proves
+        # wl-copy never needed it. Re-check with
+        # `systemd-analyze --user security cnl2.service` after the switch.
+        LockPersonality = true;
+        RestrictNamespaces = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectKernelControlGroups = true;
+        ProtectKernelLogs = true;
+        ProtectControlGroups = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        RestrictSUIDSGID = true;
+        RestrictRealtime = true;
+        SystemCallFilter = [ "@system-service" ];
+        UMask = "0077";
       };
     };
   };

@@ -7,6 +7,7 @@ watchdog set to 2s, and exercise the real HTTP surface.
 import _harness  # noqa: F401  (sys.path setup)
 import base64
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -17,6 +18,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from unittest.mock import patch
 
 import cnl2
 
@@ -62,11 +64,28 @@ class TestParseJk(unittest.TestCase):
         with self.assertRaises(ValueError):
             cnl2.parse_jk(OBFUSCATED_JK)
 
+    def test_overlong_hex_raises(self):
+        # 33/65 hex chars: a prefix-truncating HEX_RE would silently
+        # decrypt with a WRONG key — must fail loudly instead.
+        for n in (33, 65):
+            with self.assertRaises(ValueError):
+                cnl2.parse_jk("return '" + "a" * n + "'")
+
+    def test_boundary_delimited_hex(self):
+        # Non-hex neighbors around a key still parse (lookaround boundaries).
+        self.assertEqual(cnl2.parse_jk("x" + KEY.hex() + "y"), KEY)
+
 
 class TestDecrypt(unittest.TestCase):
     @unittest.skipUnless(cnl2.OPENSSL, "openssl not on PATH")
     def test_wiki_vector(self):
         text = cnl2.decrypt(JK, WIKI_CRYPTED)
+        self.assertIn(WIKI_URL, text)
+
+    @unittest.skipUnless(cnl2.OPENSSL, "openssl not on PATH")
+    def test_unpadded_base64(self):
+        # Some sites strip the "=" padding; b64 stays recoverable.
+        text = cnl2.decrypt(JK, WIKI_CRYPTED.replace("=", ""))
         self.assertIn(WIKI_URL, text)
 
     @unittest.skipUnless(cnl2.OPENSSL, "openssl not on PATH")
@@ -171,6 +190,22 @@ class TestExtractUrls(unittest.TestCase):
         self.assertEqual(
             cnl2.extract_urls("http://a/1\nmagnet:?xt=urn:btih:XYZ"),
             ["http://a/1", "magnet:?xt=urn:btih:XYZ"],
+        )
+
+    def test_scheme_allowlist(self):
+        # Any visited page can fire a capture: only link schemes may reach
+        # the clipboard — file:, smb:, javascript: etc. are rejected.
+        self.assertEqual(
+            cnl2.extract_urls("file:///etc/passwd\nsmb://host/share"),
+            [],
+        )
+        with self.assertRaises(ValueError):
+            cnl2.make_result({"urls": "javascript://trap"})
+
+    def test_uppercase_scheme(self):
+        self.assertEqual(
+            cnl2.extract_urls("HTTPS://EXAMPLE.COM/a"),
+            ["HTTPS://EXAMPLE.COM/a"],
         )
 
 
@@ -542,6 +577,8 @@ class TestLogLevelInfo(unittest.TestCase):
         self.assertNotIn("http://example.com/one", log)
         self.assertNotIn("listening on", log)
         self.assertNotIn("idle for 5s", log)
+        # INVOCATION_ID is empty here: no journald priority prefixes.
+        self.assertNotIn("<6>", log)
 
 
 class TestSocketActivation(unittest.TestCase):
@@ -605,6 +642,119 @@ class TestSocketActivation(unittest.TestCase):
         )
         self.assertEqual(self.proc.returncode, 0, f"non-zero exit; log:\n{log}")
         self.assertIn("inherited socket", log)
+
+
+class TestJournalFormatter(unittest.TestCase):
+    """<N> priority mapping for journald's SyslogLevelPrefix."""
+
+    def test_priorities(self):
+        fmt = cnl2.JournalFormatter("%(message)s")
+        for level, pri in (
+            (logging.DEBUG, 7),
+            (logging.INFO, 6),
+            (logging.WARNING, 4),
+            (logging.ERROR, 3),
+        ):
+            record = logging.LogRecord("cnl2", level, __file__, 1, "msg", (), None)
+            self.assertEqual(fmt.format(record), f"<{pri}>msg")
+
+
+class TestPasswordLogging(unittest.TestCase):
+    """LOG_PASSWORD defaults to hidden and redacts the debug line."""
+
+    def test_default_hidden(self):
+        # Module default with CNL2_LOG_PASSWORD unset (flake-check env).
+        self.assertFalse(cnl2.LOG_PASSWORD)
+
+    def test_hidden_when_disabled(self):
+        result = {"urls": ["http://a/1"], "password": "sekret", "source": "s"}
+        with patch.object(cnl2, "LOG_PASSWORD", False), patch.object(
+            cnl2, "save_result"
+        ), self.assertLogs("cnl2", level="DEBUG") as logs:
+            cnl2.record(result)
+        joined = "\n".join(logs.output)
+        self.assertIn("<hidden>", joined)
+        self.assertNotIn("sekret", joined)
+
+    def test_shown_when_enabled(self):
+        result = {"urls": ["http://a/1"], "password": "sekret", "source": "s"}
+        with patch.object(cnl2, "LOG_PASSWORD", True), patch.object(
+            cnl2, "save_result"
+        ), self.assertLogs("cnl2", level="DEBUG") as logs:
+            cnl2.record(result)
+        self.assertIn("sekret", "\n".join(logs.output))
+
+
+class TestJournalPriorities(unittest.TestCase):
+    """INVOCATION_ID set → lines carry <N> journald priorities."""
+
+    def test_prefixed_output(self):
+        port = _free_port()
+        proc = subprocess.Popen(
+            [sys.executable, cnl2.__file__],
+            env=_service_env(port, {"INVOCATION_ID": "qc-pri"}),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            for _ in range(60):
+                if proc.poll() is not None:
+                    break
+                try:
+                    with socket.create_connection(("127.0.0.1", port), 0.2):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                proc.kill()
+                raise AssertionError(
+                    "service did not start listening; log:\n"
+                    + proc.stdout.read().decode()
+                )
+            if proc.poll() is not None:
+                raise AssertionError(
+                    "service died at startup; log:\n"
+                    + proc.stdout.read().decode()
+                )
+
+            data = urllib.parse.urlencode({"urls": URLS}).encode()
+            status, _, _ = _request(
+                port,
+                "/flash/add",
+                method="POST",
+                body=data,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            self.assertEqual(status, 200)
+
+            # Bad scheme → 400 WARN → <4>.
+            bad = urllib.parse.urlencode({"urls": "file:///etc/passwd"}).encode()
+            status, _, _ = _request(
+                port,
+                "/flash/add",
+                method="POST",
+                body=bad,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            self.assertEqual(status, 400)
+
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and proc.poll() is None:
+                time.sleep(0.2)
+            exited = proc.poll() is not None
+            if not exited:
+                proc.kill()
+            log = proc.stdout.read().decode()
+            self.assertTrue(exited, f"no idle exit; log:\n{log}")
+            self.assertEqual(proc.returncode, 0, f"non-zero exit; log:\n{log}")
+            # INFO capture → <6>, WARN 400 → <4>, DEBUG idle-exit → <7>.
+            self.assertIn("<6>captured", log)
+            self.assertIn("<4>400 /flash/add", log)
+            self.assertIn("<7>idle for 5s", log)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
 
 
 if __name__ == "__main__":
