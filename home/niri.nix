@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  osConfig,
   pkgs,
   ...
 }:
@@ -487,7 +488,7 @@ let
         Mod+J     { focus-window-down; }
         Mod+K     { focus-window-up; }
 
-        // Move within the column.
+        // Move: Left/Right move the whole column, Up/Down the window within it.
         Mod+Ctrl+Left  { move-column-left; }
         Mod+Ctrl+Right { move-column-right; }
         Mod+Ctrl+Up    { move-window-up; }
@@ -511,8 +512,8 @@ let
 
         // Column in/out (niri-native consume/expel — stands in for the
         // Hyprland group binds).
-        Mod+BracketLeft  { consume-or-expel-window-left; }
-        Mod+BracketRight { consume-or-expel-window-right; }
+        Mod+Alt+Left  { consume-or-expel-window-left; }
+        Mod+Alt+Right { consume-or-expel-window-right; }
 
         // Workspaces 1-9: SUPER+N focus, SUPER+SHIFT+N move (lucid
         // keybinds.json parity — NOT the niri-default SUPER+CTRL+N).
@@ -540,17 +541,19 @@ let
         Mod+Shift+8 { move-column-to-workspace 8; }
         Mod+Shift+9 { move-column-to-workspace 9; }
 
-        // Older Hyprland habit: ALT+N moves the window to workspace N (bare
-        // ALT is otherwise unused — Alt+Tab is the window switcher).
-        Alt+1 { move-column-to-workspace 1; }
-        Alt+2 { move-column-to-workspace 2; }
-        Alt+3 { move-column-to-workspace 3; }
-        Alt+4 { move-column-to-workspace 4; }
-        Alt+5 { move-column-to-workspace 5; }
-        Alt+6 { move-column-to-workspace 6; }
-        Alt+7 { move-column-to-workspace 7; }
-        Alt+8 { move-column-to-workspace 8; }
-        Alt+9 { move-column-to-workspace 9; }
+        // Older Hyprland habit: ALT+N moved the window to workspace N.
+        // Re-homed under Mod+Alt (review 2026-12-19): bare Alt+N is grabbed
+        // by niri before apps see it — Firefox's Linux Alt+N tab switching
+        // and terminal-side Alt+digit use stopped working.
+        Mod+Alt+1 { move-column-to-workspace 1; }
+        Mod+Alt+2 { move-column-to-workspace 2; }
+        Mod+Alt+3 { move-column-to-workspace 3; }
+        Mod+Alt+4 { move-column-to-workspace 4; }
+        Mod+Alt+5 { move-column-to-workspace 5; }
+        Mod+Alt+6 { move-column-to-workspace 6; }
+        Mod+Alt+7 { move-column-to-workspace 7; }
+        Mod+Alt+8 { move-column-to-workspace 8; }
+        Mod+Alt+9 { move-column-to-workspace 9; }
 
         // Window states (Hyprland parity: SUPER+F fullscreen,
         // SUPER+SHIFT+V float — SUPER+V is the clipboard here, so niri's
@@ -568,10 +571,14 @@ let
         Mod+Ctrl+F hotkey-overlay-title="Maximize to edges (toggle)" { maximize-window-to-edges; }
         Mod+Shift+V { toggle-window-floating; }
 
-        // Width/height nudges (niri defaults).
+        // Width/height nudges (niri defaults). Plus is the de-layout key
+        // (unshifted, right of ä) — Mod+Equal never fires on de (= is
+        // Shift+0 there); the Equal binds stay for the us fallback layout.
         Mod+Minus { set-column-width "-10%"; }
+        Mod+Plus { set-column-width "+10%"; }
         Mod+Equal { set-column-width "+10%"; }
         Mod+Shift+Minus { set-window-height "-10%"; }
+        Mod+Shift+Plus { set-window-height "+10%"; }
         Mod+Shift+Equal { set-window-height "+10%"; }
 
         // Screenshots (niri built-in UI). Noctalia's own tooling is a
@@ -604,13 +611,26 @@ let
     }
   '';
 
+  # The binary that VALIDATES must be the one that RUNS. The session
+  # package is chosen on the NixOS side (modules/features/desktop-niri.nix:
+  # a symlinkJoin over pkgs.niri carrying the patched niri-session), so
+  # read it from osConfig — the gate then follows a future pin instead of
+  # checking another schema. `or pkgs.niri` covers evals without the option.
+  niriPkg = osConfig.programs.niri.package or pkgs.niri;
+
   # Build-time gate: niri validate parses the whole config (KDL syntax,
-  # action names, include semantics). A broken config fails the
-  # dry-build/rebuild instead of dying at first login.
-  niriConfig = pkgs.runCommand "niri-config.kdl" { nativeBuildInputs = [ pkgs.niri ]; } ''
-    printf '%s\n' ${lib.escapeShellArg niriKdl} > $out
-    niri validate -c $out
-  '';
+  # action names, include semantics). A broken config fails the build
+  # instead of dying at first login. writeTextFile runs checkPhase on the
+  # written file ($target); the niri path is absolute because strictDeps
+  # puts nothing on PATH. The appended newline keeps the file byte-identical
+  # to the old `printf '%s\n'` form.
+  niriConfig = pkgs.writeTextFile {
+    name = "niri-config.kdl";
+    text = niriKdl + "\n";
+    checkPhase = ''
+      ${lib.getExe' niriPkg "niri"} validate -c "$target"
+    '';
+  };
 
   # zcode (Electron) restores its saved window state MAXIMIZED after the
   # window maps, and niri grants post-map maximize requests
@@ -627,56 +647,70 @@ let
   # comparing against the widest output never matched for a zcode on the
   # narrower panel while the wider DP-2 was connected (review 2026-12-10:
   # panel 1536 vs DP-2 2560 logical).
-  zcodeUnmax = pkgs.writeShellScriptBin "zcode-unmax" ''
-    set -u
-    before=$(niri msg -j windows | jq '[.[].id]')
-    # zcode's FHS wrapper execs `bwrap --die-with-parent`: the sandbox gets
-    # SIGKILLed when its parent process dies, so a plain `zcode &` here made
-    # zcode die the moment this script exited (2026-11-07: every Noctalia
-    # launcher launch "crashed" ~15s in, at wrapper exit). setsid --fork
-    # exits the intermediate process at once, so by the time bwrap registers
-    # its parent-death signal the parent is already init — zcode's lifetime
-    # is detached from this script. Keep stderr on disk, not /dev/null, or
-    # launcher-path breakage stays undiagnosable.
-    log=$HOME/.local/state/zcode/launcher.log
-    mkdir -p "$HOME/.local/state/zcode"
-    [ -f "$log" ] && [ "$(stat -c%s "$log")" -gt 1048576 ] && : > "$log"
-    setsid --fork zcode "$@" >>"$log" 2>&1 &
+  zcodeUnmax = pkgs.writeShellApplication {
+    # nounset only — the `set -u` this script always had. No errexit /
+    # pipefail on purpose: launching zcode must never depend on the probe
+    # (a transient `niri msg` failure before setsid would mean "zcode never
+    # starts"; `head -n1` closing the pipe early would abort the probe).
+    # zcode itself stays on the inherited PATH — it is what gets launched.
+    name = "zcode-unmax";
+    bashOptions = [ "nounset" ];
+    runtimeInputs = [
+      niriPkg
+      pkgs.jq
+      pkgs.util-linux # setsid
+      pkgs.coreutils # mkdir stat seq sleep head
+    ];
+    text = ''
+      before=$(niri msg -j windows | jq '[.[].id]')
+      # zcode's FHS wrapper execs `bwrap --die-with-parent`: the sandbox gets
+      # SIGKILLed when its parent process dies, so a plain `zcode &` here made
+      # zcode die the moment this script exited (2026-11-07: every Noctalia
+      # launcher launch "crashed" ~15s in, at wrapper exit). setsid --fork
+      # exits the intermediate process at once, so by the time bwrap registers
+      # its parent-death signal the parent is already init — zcode's lifetime
+      # is detached from this script. Keep stderr on disk, not /dev/null, or
+      # launcher-path breakage stays undiagnosable.
+      log=$HOME/.local/state/zcode/launcher.log
+      mkdir -p "$HOME/.local/state/zcode"
+      [ -f "$log" ] && [ "$(stat -c%s "$log")" -gt 1048576 ] && : > "$log"
+      setsid --fork zcode "$@" >>"$log" 2>&1 &
 
-    outs=$(niri msg -j outputs)
-    id=
-    for _ in $(seq 1 150); do
-      sleep 0.1
-      ws=$(niri msg -j workspaces)
-      id=$(niri msg -j windows \
-        | jq -r --argjson ws "$ws" --argjson outs "$outs" --argjson before "$before" '
-            .[] | select(.app_id == "zcode") | . as $win
+      outs=$(niri msg -j outputs)
+      id=
+      for _ in $(seq 1 150); do
+        sleep 0.1
+        ws=$(niri msg -j workspaces)
+        id=$(niri msg -j windows \
+          | jq -r --argjson ws "$ws" --argjson outs "$outs" --argjson before "$before" '
+              .[] | select(.app_id == "zcode") | . as $win
+              | ($ws[] | select(.id == $win.workspace_id)).output as $out
+              | ($outs[] | select(.name == $out)).logical.width as $w
+              | select($win.layout.tile_size[0] >= ($w - 6))
+              | select(($before | index($win.id)) == null)
+              | $win.id' \
+          | head -n1)
+        [ -n "$id" ] && break
+      done
+      [ -n "$id" ] || exit 0
+      niri msg action maximize-window-to-edges --id "$id"
+      sleep 0.3
+      # Exiting to-edges normally lands in a maximized column already; if it
+      # came back unmaximized (seen once live), cycle it on. Same
+      # self-output width join as the probe above.
+      dims=$(niri msg -j windows \
+        | jq -r --argjson ws "$ws" --argjson outs "$outs" --argjson id "$id" '
+            .[] | select(.id == $id) | . as $win
             | ($ws[] | select(.id == $win.workspace_id)).output as $out
             | ($outs[] | select(.name == $out)).logical.width as $w
-            | select($win.layout.tile_size[0] >= ($w - 6))
-            | select(($before | index($win.id)) == null)
-            | $win.id' \
-        | head -n1)
-      [ -n "$id" ] && break
-    done
-    [ -n "$id" ] || exit 0
-    niri msg action maximize-window-to-edges --id "$id"
-    sleep 0.3
-    # Exiting to-edges normally lands in a maximized column already; if it
-    # came back unmaximized (seen once live), cycle it on. Same
-    # self-output width join as the probe above.
-    dims=$(niri msg -j windows \
-      | jq -r --argjson ws "$ws" --argjson outs "$outs" --argjson id "$id" '
-          .[] | select(.id == $id) | . as $win
-          | ($ws[] | select(.id == $win.workspace_id)).output as $out
-          | ($outs[] | select(.name == $out)).logical.width as $w
-          | "\($win.layout.tile_size[0]) \($w)"')
-    tile=''${dims% *}
-    wself=''${dims#* }
-    if jq -ne --argjson t "$tile" --argjson w "$wself" '$t < ($w - 30)' >/dev/null 2>&1; then
-      niri msg action maximize-column --id "$id"
-    fi
-  '';
+            | "\($win.layout.tile_size[0]) \($w)"')
+      tile=''${dims% *}
+      wself=''${dims#* }
+      if jq -ne --argjson t "$tile" --argjson w "$wself" '$t < ($w - 30)' >/dev/null 2>&1; then
+        niri msg action maximize-column --id "$id"
+      fi
+    '';
+  };
 in
 {
   options.desktop.niri = {
