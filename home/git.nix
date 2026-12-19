@@ -17,8 +17,11 @@
       rebase.autoStash = true;
       fetch.prune = true;
       push.autoSetupRemote = true;
+      rerere.enabled = true;
+      branch.sort = "-committerdate";
+      commit.verbose = true;
 
-      "url \"ssh://git@github.com/\"".insteadOf = "https://github.com/";
+      url."ssh://git@github.com/".insteadOf = "https://github.com/";
 
       diff = {
         colorMoved = "default";
@@ -39,6 +42,13 @@
       navigate = true;
       line-numbers = true;
       hyperlinks = true;
+      # Restyles git's diff.colorMoved lines. delta 0.22.0 already passes
+      # git's raw moved-line colors through (bold magenta = moved-from,
+      # bold cyan = moved-to; probe 2026-12-19 with the options above) —
+      # map-styles only swaps the styles it lists for a delta style, so
+      # this is a tint change (cyan -> soft sky blue), not a fix: magenta
+      # is not listed and stays git's raw color.
+      "map-styles" = "bold yellow => '#eeeeee', bold cyan => '#87ceeb', bold blue => '#87cefa'";
     };
   };
 }
