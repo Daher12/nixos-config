@@ -141,23 +141,21 @@
     wireless.iwd.settings = {
       General = {
         RoamRetryInterval = 120;
-        # 2.4→5GHz bias, retuned 2026-11-28 (the -74/-80/2.0 combo let a
-        # mediocre 5GHz lose to a mediocre 2.4GHz too often where both are
-        # visible). BandModifier5GHz 2.5 is the main lever (BSS ranking);
-        # RoamThreshold -73 re-evaluates a weakening 2.4GHz link slightly
-        # sooner so a visible 5GHz can win the roam scan (NOT the -70
-        # default — that re-arms the Oct 2026 band flap, comment above);
-        # RoamThreshold5G -82 holds a 5GHz link 2dB deeper before fleeing.
-        # Revert to -74/-80/2.0 if roam-info counts at fixed positions
-        # climb back toward October levels. The 2026-11-28 audit also
-        # found the evening-desk spot sees NO 5GHz BSS at all (2.4GHz ch1
-        # only, -63..-83dBm) — thresholds cannot conjure coverage; that
-        # spot needs an AP-side fix.
+        # Retuned 2026-12-18 (user request) from the 2026-11-28 combo
+        # (-73/-82/2.5): RoamThreshold5G -78 flees a weakening 5GHz link
+        # 4dB sooner than -82 (still 2dB deeper than the -76 default);
+        # RoamThreshold stays -73 — NOT the -70 default, which re-arms
+        # the Oct 2026 band flap (comment above). The 2026-11-28 audit
+        # also found the evening-desk spot sees NO 5GHz BSS at all
+        # (2.4GHz ch1 only, -63..-83dBm) — thresholds cannot conjure
+        # coverage; that spot needs an AP-side fix.
         RoamThreshold = -73;
-        RoamThreshold5G = -82;
+        RoamThreshold5G = -78;
       };
       Rank = {
-        BandModifier5GHz = 2.5;
+        # Back to the documented revert value (the 2.5 from 2026-11-28
+        # was the main 5GHz-ranking lever of the retired combo).
+        BandModifier5GHz = 2.0;
       };
     };
 
@@ -378,23 +376,46 @@
     # rfkill toggle; the same EC state soft-blocks wifi at every boot, where
     # iwd's retry recovers it in seconds). Wait out the normal reconnect,
     # then cycle the radio once and give iwd 40s to reassociate. Always
-    # exits 0 — "no known network nearby" is normal, not a unit failure.
-    # HibernateMode=shutdown below only changes the power-off path; resume
-    # restores the SAME boot (verified 2026-11-28 — the hibernate-spanning
-    # boot kept one boot id), and hibernate.target is reached at resume
-    # (oneshot semantics: active only after the sleep completes), so this
-    # unit legitimately runs once per wake — suspend-queued at s2idle wakes,
-    # hibernate-queued at image resumes. The suspend-then-hibernate bug was
-    # that the suspend-queued instance, frozen mid-sleep through the
-    # hibernate, ALSO completed at image resume and raced the fresh one —
-    # every such cycle logged a premature radio cycle (12/12, journal
-    # Nov 8-28 2026) — hence the hibernate-crossing re-wait in the script.
+    # exits 0.
+    #
+    # Resume idiom: jobs wanted by the sleep targets are queued at sleep
+    # entry and run when the target is reached — i.e. at wake. With the
+    # s2h flow that wake can be the RTC deadline wake at which the
+    # deferred hibernate starts, so the instance meant to judge a resume
+    # instead starts ~9s BEFORE the hibernation.
+    # 2026-12-18, journal-proven: queued at the 17:46 suspend, started
+    # 19:46:30.6 at the deadline wake; its 8s wait expired during the
+    # ~10s image preallocation; frozen mid-check, it resumed at the image
+    # resume (22:12:11) and cycled the radio at T+0/T+2.
+    # Two guards against stale verdicts:
+    #   * nap() checks the wall clock around every sleep — a jump >3s past
+    #     the asked time means this unit was frozen through a sleep and
+    #     would judge pre-sleep state → restart the wait. (This replaces
+    #     the ActiveEnterTimestampMonotonic re-wait: a oneshot service's
+    #     ActiveEnter timestamp is only set when ExecStart COMPLETES — at
+    #     the image resume — so the pre-hibernate check always saw it
+    #     empty. 0 "slept through hibernate entry" lines 2026-11-25 →
+    #     2026-12-18.)
+    #   * sleep_pending(): while systemd-hibernate/suspend.service is
+    #     mid-ExecStart (the kernel freeze happens inside it), leave the
+    #     radio alone and exit — the coming resume queues a fresh verdict.
+    # A failed cycle gets one diagnostic line (visible networks / device
+    # state / radio), then one deeper rung: a DEAF radio (empty scan — the
+    # 2026-12-18 outage: firmware loaded cleanly twice, iwd stayed in
+    # autoconnect_quick for >2min, the user's rfkill toggle at 22:13:07
+    # restarted firmware without helping, only the reboot did) escalates to
+    # an iwlwifi module reload. Networks visible but no connection is an
+    # association problem the radio cycle already targets — no reload.
+    # The reload uses the BOOTED system's modprobe and refuses the unload
+    # unless the booted system's kernel-module tree still contains the
+    # RUNNING kernel version, so a switch since boot cannot leave the
+    # unload resolving against foreign modules (driver absent after thaw
+    # is worse than the wedge). The guard checks the tree, not a
+    # `modprobe -n` dry-run — for an already-loaded module that prints
+    # NOTHING and exits 0 (live 2026-12-19), so a dry-run guard would
+    # bail on exactly the state it is meant to vet.
     services.yoga-wifi-resume-heal = {
       description = "Post-resume wifi radio heal (EC rfkill wedge)";
-      # Resume idiom: jobs wanted by the sleep targets are queued at sleep
-      # entry and run after wake. suspend-then-hibernate (yoga-s2h) can
-      # trigger this twice per cycle; the connection check makes that
-      # harmless.
       after = [
         "suspend.target"
         "hibernate.target"
@@ -406,46 +427,177 @@
       unitConfig.ConditionPathExists = "/sys/class/net/wlan0";
       serviceConfig = {
         Type = "oneshot";
-        TimeoutStartSec = "2min";
+        # Worst path: 8s wait + cycle(2+40) + crossing restart + cycle again
+        # + diag + reload rung (20s wlan0 wait + 40s poll) + slack.
+        TimeoutStartSec = "4min";
       };
       path = [
         pkgs.networkmanager
         pkgs.systemd
       ];
-      # Match the full state token "100 (connected": a bare "connected"
-      # pattern also matches "30 (disconnected)" and the heal would never
-      # fire (caught in QC 2026-10-28).
       script = ''
-        sleep 8
-        # If a hibernate COMPLETED after this unit started, the sleep above
-        # was frozen mid-wait through it and expired instantly at image
-        # resume — restart the wait window before judging (see the comment
-        # above; plain s2idle never trips this: systemd-hibernate.service
-        # reports 0 when it never ran this boot).
-        unit_start=$(systemctl show yoga-wifi-resume-heal.service -p InactiveExitTimestampMonotonic --value)
-        hib_done=$(systemctl show systemd-hibernate.service -p ActiveEnterTimestampMonotonic --value)
-        if [ -n "$hib_done" ] && [ "$hib_done" -gt "$unit_start" ] 2>/dev/null; then
-          echo "slept through hibernate entry - restarting connection wait"
-          sleep 8
-        fi
-        if nmcli -t -f GENERAL.STATE device show wlan0 2>/dev/null | grep -q '100 (connected'; then
-          echo "wifi connected after resume wait, no heal needed"
+        # False = the wall clock jumped past the asked time: this unit was
+        # frozen through a suspend/hibernate and everything it would judge
+        # on the pre-sleep path is stale.
+        nap() {
+          local t0
+          t0=$(date +%s)
+          sleep "$1"
+          [ $(( $(date +%s) - t0 )) -le $(( $1 + 3 )) ]
+        }
+        # Exact-line match: "deactivating" contains "activating".
+        sleep_pending() {
+          systemctl is-active systemd-hibernate.service systemd-suspend.service 2>/dev/null | grep -qx activating
+        }
+        # Match the full state token "100 (connected": a bare "connected"
+        # pattern also matches "30 (disconnected)" and the heal would never
+        # fire (caught in QC 2026-10-28).
+        connected() {
+          nmcli -t -f GENERAL.STATE device show wlan0 2>/dev/null | grep -q '100 (connected'
+        }
+        # One pass = resume wait → radio cycle → 40s poll. A nap that
+        # crossed a sleep restarts the pass (never judge at T+0 of a
+        # resume); at most 2 passes, then diagnostics.
+        # radio_off is set while THIS unit has the radio switched off: a
+        # crossing right after `nmcli radio wifi off` must not carry a
+        # disabled radio into the next sleep or into the diagnostics
+        # (an off radio scans nothing and would read as "deaf").
+        radio_off=""
+        radio_restore() {
+          if [ -n "$radio_off" ]; then
+            nmcli radio wifi on
+            radio_off=""
+          fi
+        }
+        passes=0
+        while [ "$passes" -lt 2 ]; do
+          passes=$((passes + 1))
+          while ! nap 8; do
+            echo "slept through a suspend/hibernate during the resume wait - restarting it"
+          done
+          if sleep_pending; then
+            radio_restore
+            echo "another sleep is in progress (s2h deadline wake) - leaving the radio alone"
+            exit 0
+          fi
+          if connected; then
+            echo "wifi connected after resume wait, no heal needed"
+            exit 0
+          fi
+          echo "wlan0 not connected 8s after resume - cycling radio (EC rfkill wedge heal)"
+          nmcli radio wifi off
+          radio_off=1
+          if ! nap 2; then
+            continue
+          fi
+          nmcli radio wifi on
+          radio_off=""
+          i=0
+          crossed=""
+          while [ "$i" -lt 20 ]; do
+            if ! nap 2; then
+              crossed=1
+              break
+            fi
+            if connected; then
+              echo "reconnected after radio cycle"
+              exit 0
+            fi
+            i=$((i + 1))
+          done
+          if [ -z "$crossed" ]; then
+            break
+          fi
+        done
+        # Diagnostics: classify the failure before any deeper action.
+        # visible=0 = deaf adapter (empty scan), visible>0 = association
+        # /known-network problem. radio_restore first: an off radio is not
+        # a deaf one. `|| true` is load-bearing on the captures below —
+        # NixOS runs this script with `set -e`, and `grep -c` exits 1 on
+        # zero matches (QC 2026-12-19: the deaf path died right here).
+        radio_restore
+        visible=$(nmcli -t -f SSID device wifi list --rescan no 2>/dev/null | grep -c . || true)
+        state=$(nmcli -t -f GENERAL.STATE device show wlan0 2>/dev/null || true)
+        radio=$(nmcli -t radio wifi 2>/dev/null || true)
+        echo "diag: visible=$visible state=$state radio=$radio"
+        # Never start a driver reload into a sleep: frozen mid-unload, the
+        # resume image would carry a driver-less device.
+        if sleep_pending; then
+          echo "another sleep is in progress - leaving the radio alone"
           exit 0
         fi
-        echo "wlan0 not connected 8s after resume - cycling radio (EC rfkill wedge heal)"
-        nmcli radio wifi off
-        sleep 2
+        if [ "$visible" -gt 0 ] 2>/dev/null; then
+          echo "networks visible but wlan0 not connected - association problem, no reload"
+          exit 0
+        fi
+        # Deaf radio: escalate to a full driver reload — deeper than the
+        # firmware restart an rfkill toggle does, same reset class as the
+        # reboot that fixed the 2026-12-18 outage. Live-proven 2026-12-19:
+        # a fresh iwlwifi load re-probes, iwd and NM re-adopt the new
+        # wiphy on their own and reconnect in ~2s. Harmless elsewhere —
+        # it only runs when wifi has been dead ~2min with an empty scan.
+        # Env hooks are for the stub harness only; unset at runtime the
+        # defaults below are used.
+        modprobe=''${HEAL_MODPROBE:-/run/booted-system/sw/bin/modprobe}
+        sysmod=''${HEAL_SYSMOD:-/sys/module}
+        kmoddir=''${HEAL_KMODDIR:-/run/booted-system/kernel-modules}
+        if [ ! -x "$modprobe" ] || [ ! -d "$kmoddir/lib/modules/$(uname -r)" ]; then
+          echo "iwlwifi reload unavailable (booted-system/kernel mismatch) - giving up; reboot needed"
+          exit 0
+        fi
+        echo "deaf radio after resume - reloading iwlwifi"
+        # Sequential removal, dependency order: kmod's multi-module -r
+        # (modprobe -r iwlmvm iwlwifi) validates the usage counts of ALL
+        # listed modules UPFRONT — with iwlmvm still holding iwlwifi it
+        # aborts with "Module iwlwifi is in use" although a removal in
+        # dependency order would succeed (dry-run-proven 2026-12-18; the
+        # multi-arg form never removes anything).
+        if ! "$modprobe" -r iwlmvm 2>/dev/null; then
+          echo "iwlmvm unload failed - giving up; reboot needed"
+          exit 0
+        fi
+        if ! "$modprobe" -r iwlwifi 2>/dev/null; then
+          # kmod exits non-zero even when the removal DID happen — live
+          # 2026-12-19: "-r iwlwifi" printed "rmmod: ERROR: missing
+          # module name" + FATAL yet the module was gone (the fresh load
+          # after it re-probed a new wiphy). Trust sysfs, not the exit
+          # code.
+          if [ -e "$sysmod/iwlwifi" ]; then
+            # Genuinely still loaded: half-removed state (iwlmvm gone,
+            # iwlwifi without its op-mode = dead wifi) — restore the
+            # op-mode before giving up; a re-registering op-mode recovers
+            # a running iwlwifi.
+            "$modprobe" iwlmvm 2>/dev/null || true
+            "$modprobe" iwlwifi 2>/dev/null || true
+            echo "iwlwifi unload failed - op-mode restored; reboot needed"
+            exit 0
+          fi
+        fi
+        # Fresh iwlwifi probe auto-requests the iwlmvm op-mode.
+        if ! "$modprobe" iwlwifi; then
+          echo "iwlwifi load failed after unload - reboot needed"
+          exit 0
+        fi
+        i=0
+        while [ "$i" -lt 10 ] && [ ! -e /sys/class/net/wlan0 ]; do
+          nap 2 || { echo "slept through a suspend during iwlwifi reload - stopping (state stale)"; exit 0; }
+          i=$((i + 1))
+        done
+        if [ ! -e /sys/class/net/wlan0 ]; then
+          echo "wlan0 did not come back after iwlwifi reload - reboot needed"
+          exit 0
+        fi
         nmcli radio wifi on
         i=0
         while [ "$i" -lt 20 ]; do
-          sleep 2
-          if nmcli -t -f GENERAL.STATE device show wlan0 2>/dev/null | grep -q '100 (connected'; then
-            echo "reconnected after radio cycle"
+          if connected; then
+            echo "reconnected after iwlwifi reload"
             exit 0
           fi
+          nap 2 || { echo "slept through a suspend after iwlwifi reload - stopping (state stale)"; exit 0; }
           i=$((i + 1))
         done
-        echo "still not connected 40s after radio cycle (no known network?) - done"
+        echo "still not connected after iwlwifi reload - reboot needed"
         exit 0
       '';
     };
