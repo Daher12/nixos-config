@@ -58,6 +58,7 @@ in
           DisablePocket = true;
           DisableTelemetry = true;
           DisableFirefoxStudies = true;
+          DontCheckDefaultBrowser = true;
 
           ExtensionSettings = builtins.listToAttrs (
             map (ext: {
@@ -78,7 +79,6 @@ in
             "browser.startup.homepage" = "about:blank";
             "browser.search.region" = "DE";
             "intl.accept_languages" = "de-DE,de,en-US,en";
-            "gfx.webrender.all" = true;
           }
           // cfg.firefox.extraSettings;
         };
