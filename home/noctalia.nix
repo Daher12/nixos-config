@@ -481,8 +481,10 @@ in
           # parity, home/theme.nix) instead of IP auto-locate —
           # deterministic, no third-party lookup. Longitude = the user's
           # real meridian (GUI harvest 2026-11-15; latitude unchanged).
-          latitude = 52.52;
-          longitude = 8.524;
+          # Rounded to 0.1° (~10 km, 2026-12-19): the repo is public, and a
+          # sun-based schedule cannot feel the difference.
+          latitude = 52.5;
+          longitude = 8.5;
         };
 
         # Weather (Open-Meteo, no API key): feeds the lockscreen weather

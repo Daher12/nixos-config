@@ -218,8 +218,8 @@ in
       enable = true;
       settings = {
         portal = true;
-        lat = 52.52;
-        lng = 8.524;
+        lat = 52.5;
+        lng = 8.5;
         usegeoclue = false;
       };
       darkModeScripts.gtk-theme = "${switchDark}/bin/switch-theme-dark";
