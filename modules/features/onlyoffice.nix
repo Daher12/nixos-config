@@ -38,7 +38,7 @@ in
     };
 
     cursorSize = lib.mkOption {
-      type = lib.types.int;
+      type = lib.types.ints.positive;
       default = 64;
       description = ''
         XCURSOR_SIZE onlyoffice-desktopeditors is launched with, injected in
@@ -69,6 +69,7 @@ in
           pkgs.runCommand "onlyoffice-desktopeditors-cursor${toString cfg.cursorSize}"
             {
               nativeBuildInputs = [ pkgs.makeWrapper ];
+              meta.mainProgram = "onlyoffice-desktopeditors";
             }
             ''
               mkdir -p $out/bin $out/share/applications
