@@ -294,7 +294,7 @@ in
             "--cpu-shares=1288"
             "--oom-score-adj=700"
             # Healthcheck gap closed (audit 2026-11-18): cadvisor is the
-            # lynchpin of the ContainerDown alert (monitoring.nix) but was
+            # lynchpin of the TargetDown alert (monitoring.nix) but was
             # the only container without a healthcheck. The image ships
             # busybox wget (live-proven: no curl, no /healthz FILE — the
             # HTTP endpoint is what returns "ok"), so probe that.

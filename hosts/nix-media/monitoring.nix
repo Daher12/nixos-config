@@ -13,7 +13,7 @@ let
         rules = [
           {
             alert = "HighCPUUsage";
-            expr = ''100 - (avg(irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 90'';
+            expr = ''100 - (avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 90'';
             for = "5m";
             labels.severity = "warning";
             annotations.summary = "CPU > 90% for 5m";
@@ -40,15 +40,18 @@ let
             annotations.summary = "Root < 15% free";
           }
           {
-            alert = "ContainerDown";
-            expr = ''up{job="cadvisor"} == 0'';
+            # Any scrape target (node, cadvisor, docker). Watching cadvisor
+            # only left the node exporter unwatched — when it dies, every
+            # node_* rule below goes silently blind.
+            alert = "TargetDown";
+            expr = "up == 0";
             for = "2m";
             labels.severity = "critical";
-            annotations.summary = "cAdvisor down";
+            annotations.summary = ''Scrape target "{{ $labels.job }}" down for 2m'';
           }
           {
             alert = "HighIOWait";
-            expr = ''avg(irate(node_cpu_seconds_total{mode="iowait"}[5m])) * 100 > 50'';
+            expr = ''avg(rate(node_cpu_seconds_total{mode="iowait"}[5m])) * 100 > 50'';
             for = "5m";
             labels.severity = "warning";
             annotations.summary = "I/O wait > 50%";
@@ -61,19 +64,67 @@ let
             expr = ''100 - ((node_filesystem_avail_bytes{mountpoint=~"/mnt/disk[12]"} * 100) / node_filesystem_size_bytes{mountpoint=~"/mnt/disk[12]"}) > 90'';
             for = "10m";
             labels.severity = "warning";
-            annotations.summary = "Data disk < 10% free (per-disk, mergerfs aggregate hides this)";
+            annotations.summary = "Data disk {{ $labels.mountpoint }} < 10% free (mergerfs aggregate hides this)";
           }
           {
-            # Catches what the OnFailure→ntfy bridge can miss: units in
-            # Restart=on-failure limbo and crash loops that never settle.
-            alert = "DockerUnitFailed";
-            # [.] not \.: in a double-quoted PromQL string "\." is an
-            # unknown escape — promtool (which checks this file at build
-            # time) rejects it. Character class matches a literal dot.
-            expr = ''node_systemd_unit_state{name=~"docker-(audiobookshelf|silo|cadvisor|network-jellyfin|image-refresh)[.]service",state="failed"} == 1'';
+            # An unmounted disk leaves NO series, so the two disk rules above
+            # are blind to it. absent() keeps only equality-matcher labels,
+            # hence one absent() per mountpoint. The `and` keeps this rule
+            # quiet while the node exporter itself is down (TargetDown
+            # covers that case).
+            alert = "DataDiskMissing";
+            expr = ''(absent(node_filesystem_size_bytes{mountpoint="/mnt/disk1"}) or absent(node_filesystem_size_bytes{mountpoint="/mnt/disk2"}) or absent(node_filesystem_size_bytes{mountpoint="/mnt/storage"})) and on() up{job="node"} == 1'';
+            for = "10m";
+            labels.severity = "critical";
+            annotations.summary = "{{ $labels.mountpoint }} is not mounted (no filesystem series for 10m)";
+          }
+          {
+            # Crash loops and Restart= limbo. The container units run with
+            # Restart=always and RestartSec=100ms (docker.nix containerUnit):
+            # a failing unit is `activating (auto-restart)` or briefly
+            # `active`, and `state="failed"` only sticks once the start limit
+            # trips — a 30s scrape never sees it. So watch for "not active".
+            # network-jellyfin is a oneshot with RemainAfterExit (active).
+            # image-refresh is a oneshot that is `inactive` between runs, so
+            # it must NOT be in this list (it has its own rule below).
+            alert = "DockerUnitNotActive";
+            expr = ''node_systemd_unit_state{name=~"docker-(audiobookshelf|silo|cadvisor|network-jellyfin)[.]service",state="active"} == 0'';
             for = "5m";
             labels.severity = "critical";
-            annotations.summary = "Docker systemd unit failed for 5m";
+            annotations.summary = "Docker unit {{ $labels.name }} not active for 5m";
+          }
+          {
+            # oneshot with Restart=no: a failed run stays `failed` until the
+            # next activation of docker-image-refresh.timer.
+            # [.] not \.: in a double-quoted PromQL string "\." is an
+            # unknown escape — promtool rejects it. The character class
+            # matches a literal dot.
+            alert = "DockerUnitFailed";
+            expr = ''node_systemd_unit_state{name=~"docker-image-refresh[.]service",state="failed"} == 1'';
+            for = "5m";
+            labels.severity = "critical";
+            annotations.summary = "Docker unit {{ $labels.name }} failed (stays failed until the next run)";
+          }
+          {
+            # A container that crashes slower than the start limit (10
+            # starts / 300s) is `active` again between crashes, so "not
+            # active" never holds for 5m. Needs the restarts flag in
+            # extraFlags. systemd counts automatic restarts only, not
+            # `systemctl restart`.
+            alert = "DockerUnitRestartLoop";
+            expr = ''increase(node_systemd_service_restart_total{name=~"docker-(audiobookshelf|silo|cadvisor)[.]service"}[30m]) > 3'';
+            labels.severity = "warning";
+            annotations.summary = "Docker unit {{ $labels.name }} restart-looping (4+ restarts in 30m)";
+          }
+          {
+            # The GPU collector deletes its .prom file when intel_gpu_top
+            # yields nothing (see gpuMetricsScript). Same `and` guard as
+            # DataDiskMissing.
+            alert = "GpuMetricsMissing";
+            expr = ''absent(intel_gpu_busy_percent) and on() up{job="node"} == 1'';
+            for = "10m";
+            labels.severity = "warning";
+            annotations.summary = "intel_gpu_top collector produced no data for 10m (GPU panel is blind, not idle)";
           }
         ];
       }
@@ -231,6 +282,8 @@ in
         ];
         extraFlags = [
           "--collector.textfile.directory=/var/lib/prometheus-node-exporter"
+          # node_systemd_service_restart_total — DockerUnitRestartLoop needs it.
+          "--collector.systemd.enable-restarts-metrics"
           "--collector.disable-defaults"
         ];
       };
