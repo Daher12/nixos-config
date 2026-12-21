@@ -350,14 +350,16 @@ in
         createDirectories = true;
         setSessionVariables = false;
 
-        desktop = "$HOME/Schreibtisch";
-        documents = "$HOME/Dokumente";
-        download = "$HOME/Downloads";
-        music = "$HOME/Musik";
-        pictures = "$HOME/Bilder";
-        publicShare = "$HOME/public";
-        templates = "$HOME/Vorlagen";
-        videos = "$HOME/Videos";
+        inherit (xdgDirs)
+          desktop
+          documents
+          download
+          music
+          pictures
+          publicShare
+          templates
+          videos
+          ;
       };
 
       # mpv-unwrapped ships no config and mpv defaults to hwdec=no, i.e. CPU
