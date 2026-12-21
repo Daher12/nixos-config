@@ -271,7 +271,7 @@ One entry point for ALL agents (zcode, opencode, humans — protocol in AGENTS.m
 ./scripts/test-suite suggest          # map changed files → covering VM tests + cost/recommendation
 ```
 
-The seven tests (`nix build .#nixosTests.x86_64-linux.<name>` still works — the runner just wraps it): `litellm-gateway`, `ssh-firewall` (both `tests/litellm-firewall.nix`), `virbr0-firewall`, `zram-heal`, `yoga-s2h-logic`, `nix-media-upgrade-pipeline`, `host-units-smoke`. All import the REAL modules under test (only `sops-stub.nix` is a stub); `ssh-firewall` has imported `modules/core/openssh.nix` directly since 2026-11-01 (previously restated the nft rule inline and could drift). `suggest`'s mapping table lives in the script — keep it in sync when adding a test.
+The seven tests (`nix build .#nixosTests.x86_64-linux.<name>` still works — the runner just wraps it): `litellm-gateway`, `ssh-firewall` (both `tests/litellm-firewall.nix`), `virbr0-firewall`, `zram-heal`, `yoga-s2h-logic`, `nix-media-upgrade-pipeline`, `host-units-smoke`. All import the REAL modules under test (only `sops-stub.nix` is a stub); `ssh-firewall` has imported `modules/core/openssh.nix` directly since 2026-11-01 (previously restated the nft rule inline and could drift). `suggest`'s mapping table lives in the script — keep it in sync when adding a test. Two standalone shell harnesses run without a VM: `tests/s2h-harness.sh` (the yoga-s2h hook against stubs) and `tests/yoga-wifi-heal-harness.sh` (the `yoga-wifi-resume-heal` unit script against stubs) — the latter has no other coverage, so run it after every edit to that script (usage + expected-results table in its header).
 
 ---
 

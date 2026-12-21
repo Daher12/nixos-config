@@ -464,11 +464,22 @@
         # (an off radio scans nothing and would read as "deaf").
         radio_off=""
         radio_restore() {
-          if [ -n "$radio_off" ]; then
-            nmcli radio wifi on
+          [ -n "$radio_off" ] || return 0
+          # Failure is logged, never fatal: this runs under `set -e`, in the
+          # main flow AND in the EXIT trap. radio_off stays set on failure so
+          # the next radio_restore (the trap's, at the latest) asks again.
+          if nmcli radio wifi on; then
             radio_off=""
+          else
+            echo "warn: turning the wifi radio back on failed - will retry"
           fi
         }
+        # Last line of defence (2026-12-19): `set -e` ends this script on any
+        # unguarded non-zero command and TimeoutStartSec ends it with SIGTERM —
+        # both used to leave the radio OFF when they hit between the `off` and
+        # the `on` (reproduced with the stub harness: exit 1, radio disabled).
+        # The trap re-enables the radio on every exit.
+        trap radio_restore EXIT
         passes=0
         while [ "$passes" -lt 2 ]; do
           passes=$((passes + 1))
@@ -485,13 +496,15 @@
             exit 0
           fi
           echo "wlan0 not connected 8s after resume - cycling radio (EC rfkill wedge heal)"
-          nmcli radio wifi off
+          # Flag FIRST, then best-effort: a failed `off` may still have
+          # reached NetworkManager (radio state unknown), so the restore
+          # must not be skipped.
           radio_off=1
+          nmcli radio wifi off || echo "warn: switching the wifi radio off failed - continuing"
           if ! nap 2; then
             continue
           fi
-          nmcli radio wifi on
-          radio_off=""
+          radio_restore
           i=0
           crossed=""
           while [ "$i" -lt 20 ]; do
@@ -516,6 +529,13 @@
         # NixOS runs this script with `set -e`, and `grep -c` exits 1 on
         # zero matches (QC 2026-12-19: the deaf path died right here).
         radio_restore
+        # A radio that stays off is a NetworkManager problem, not a deaf
+        # adapter: an off radio scans nothing, would read as "deaf" below and
+        # trigger the iwlwifi reload, which cannot fix a switched-off radio.
+        if [ "$(nmcli -t radio wifi 2>/dev/null)" != "enabled" ]; then
+          echo "wifi radio still off after restore - NetworkManager problem, no reload"
+          exit 0
+        fi
         visible=$(nmcli -t -f SSID device wifi list --rescan no 2>/dev/null | grep -c . || true)
         state=$(nmcli -t -f GENERAL.STATE device show wlan0 2>/dev/null || true)
         radio=$(nmcli -t radio wifi 2>/dev/null || true)
@@ -587,7 +607,7 @@
           echo "wlan0 did not come back after iwlwifi reload - reboot needed"
           exit 0
         fi
-        nmcli radio wifi on
+        nmcli radio wifi on || echo "warn: enabling the wifi radio after the iwlwifi reload failed"
         i=0
         while [ "$i" -lt 20 ]; do
           if connected; then
