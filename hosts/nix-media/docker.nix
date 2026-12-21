@@ -265,12 +265,16 @@ in
             # only takes effect under the BFQ scheduler (here: none).
             "--cpu-shares=26193"
             "--oom-score-adj=-500"
-            # No --stop-timeout needed: the oci-containers unit has no
-            # ExecStop — systemd SIGTERMs the attached docker run client,
-            # sig-proxy forwards to s6, and the module's hardcoded
-            # TimeoutStopSec=120 matches upstream stop_grace_period (2m).
-            # On stop Silo fails readiness, finishes in-flight requests,
-            # and PostgreSQL shuts down last.
+            # Graceful-stop window. The oci-containers unit DOES have an
+            # ExecStop — the module's `docker stop silo` (QC 2026-12-21,
+            # checked in the generated unit) — and docker stop waits only
+            # the container's stop timeout, 10 s by default, then SIGKILLs.
+            # 110 s mirrors upstream's stop_grace_period (2m) and stays
+            # under the module's TimeoutStopSec=120, which must also cover
+            # the SIGTERM to the docker run client and the rm in
+            # ExecStopPost. On stop Silo fails readiness, finishes
+            # in-flight requests, and PostgreSQL shuts down last.
+            "--stop-timeout=110"
           ];
         };
 
