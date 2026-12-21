@@ -174,8 +174,8 @@ in
   # Tone mapping (HDR→SDR) runs INSIDE the media containers — Silo (primary,
   # bundles jellyfin-ffmpeg) and Jellyfin (pinned fallback) — which get
   # /dev/dri passed through and carry their own userspace (LSIO bundles the
-  # media/NEO runtime — NEOReadDebugKeys in docker.nix is that in-container
-  # NEO). Host-side OpenCL/VPL would only serve host processes, and there
+  # media/NEO runtime in-container). Host-side OpenCL/VPL would only serve
+  # host processes, and there
   # are none — intel-compute-runtime alone is several hundred MB of closure
   # for nothing. The load-bearing host halves are the GuC/HuC firmware
   # (enableGuc) + kernel driver; enableOpenCL/enableVpl stay off. Post-change

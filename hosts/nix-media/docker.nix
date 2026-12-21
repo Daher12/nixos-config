@@ -136,8 +136,6 @@ in
             # N100 QSV tuning for 4K transcodes
             JELLYFIN_FFmpeg__probesize = "100000000";
             JELLYFIN_FFmpeg__analyzeduration = "100000000";
-            # Force tone mapping via OpenCL (N100 has limited 10-bit support)
-            NEOReadDebugKeys = "1";
           };
           volumes = [
             "${dockerPath}/jellyfin/config:/config"
