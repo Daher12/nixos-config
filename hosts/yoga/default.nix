@@ -638,6 +638,51 @@
     ];
   };
 
+  # Stale resume_offset guard (2026-12-19). A wrong resume_offset corrupts
+  # nothing: hibernation writes the image, the next boot cannot find it and
+  # starts fresh — a lost session with no error anywhere (see the comment
+  # at features.kernel.extraParams). btrfs-progs v7.3 prints the
+  # ready-made resume_offset with -r (physical start / page size), so this
+  # is a plain integer compare against the booted kernel's cmdline. A
+  # mismatch means the NEXT hibernation will be lost: re-derive and update
+  # extraParams. The unit fails — visible in `systemctl --failed` — on a
+  # mismatch AND on an unreadable value (a check that silently stops
+  # checking is worse than a red unit). A boot without resume_offset (a
+  # generation without hibernation) skips.
+  systemd.services.yoga-resume-offset-check = {
+    description = "Verify resume_offset= against the swapfile's physical start";
+    # /var/lib/swap is a persistence bind mount; the check only reads.
+    after = [ "local-fs.target" ];
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      TimeoutStartSec = "30s";
+    };
+    path = [ pkgs.btrfs-progs ];
+    script = ''
+      want=$(tr ' ' '\n' < /proc/cmdline | grep -o '^resume_offset=[0-9]*' | cut -d= -f2)
+      if [ -z "$want" ]; then
+        echo "no resume_offset on the kernel cmdline - nothing to verify"
+        exit 0
+      fi
+      if ! have=$(btrfs inspect-internal map-swapfile -r /var/lib/swap/swapfile); then
+        echo "cannot verify resume_offset (want $want): map-swapfile failed"
+        exit 1
+      fi
+      case "$have" in
+        ""|*[!0-9]*)
+          echo "cannot verify resume_offset (want $want): unexpected map-swapfile output '$have'"
+          exit 1
+          ;;
+      esac
+      if [ "$have" != "$want" ]; then
+        echo "STALE resume_offset: cmdline says $want, the swapfile starts at $have - the next hibernation will NOT resume (lost session, no corruption). Re-derive and update features.kernel.extraParams."
+        exit 1
+      fi
+      echo "resume_offset ok ($want)"
+    '';
+  };
+
   services = {
     # Lid policy is inherited from profiles/laptop.nix (suspend on battery,
     # ignore on AC/docked) — deliberately NOT "suspend-then-hibernate":

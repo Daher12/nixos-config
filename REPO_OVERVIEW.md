@@ -519,7 +519,7 @@ Known limits: low battery alone does not trigger early hibernation (this firmwar
 
 **Agent pitfall — the ZCode shell does not see the host's `/etc`:** agent tool shells run sandboxed inside the ZCode fhsenv, which bind-mounts its own `/etc/systemd` (and friends) over the host paths (`findmnt /etc/systemd` shows a `zcode-…-fhsenv-rootfs` source; `sudo` is blocked by `no_new_privileges`). Checking live config files like `/etc/systemd/sleep.conf` from an agent shell therefore gives *wrong answers*. Host truth: journalctl output, `/run/current-system` / `/run/booted-system` store paths, and `/sys` (which passes through) — verify applied sleep config via the journal (`PM: suspend entry (s2idle)`, single line per suspend) rather than `systemd-analyze cat-config` from the sandbox.
 
-**Prereq:** `resumeDevice` + `resume_offset=7697093` (via `btrfs inspect-internal map-swapfile -r /var/lib/swap/swapfile` — re-derive if the swapfile is ever recreated; stale offset = boots fresh instead of resuming, no corruption).
+**Prereq:** `resumeDevice` + `resume_offset=7697093` (via `btrfs inspect-internal map-swapfile -r /var/lib/swap/swapfile` — re-derive if the swapfile is ever recreated; stale offset = boots fresh instead of resuming, no corruption). A boot oneshot, `yoga-resume-offset-check` (`hosts/yoga/default.nix`, 2026-12-19), compares the two and fails loudly on drift.
 
 ### Switch restart tears down live zram swap (yoga/latitude, fixed 2026-10-19)
 
