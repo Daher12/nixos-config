@@ -69,6 +69,21 @@ let
   # (spill is swap). Drop to a disk-backed dir under dockerPath if memory
   # pressure shows up.
   siloCachePath = "/var/cache/silo";
+  # Policy shared by the four docker-* container units. startLimit* are
+  # top-level [Unit] keys — systemd ignores them in [Service]. Restart is
+  # forced to always: the oci-containers module plain-sets on-failure, under
+  # which a container that exits 0 stays down until a restart.
+  containerUnit = {
+    startLimitBurst = 10;
+    startLimitIntervalSec = 300;
+    serviceConfig.Restart = lib.mkForce "always";
+  };
+  # Both data disks are nofail: without this gate a failed/late mount lets
+  # dockerd auto-create the bind sources as empty dirs on the root FS and
+  # the containers boot with empty libraries.
+  storageGate = {
+    unitConfig.RequiresMountsFor = [ "/mnt/storage" ];
+  };
 in
 {
   virtualisation = {
@@ -149,6 +164,9 @@ in
             "--health-retries=4"
             "--health-timeout=10s"
             "--group-add=${videoGid}"
+            # Demoted fallback: OOM-kill candidate (unit OOMScoreAdjust=500
+            # never reached the container's own cgroup).
+            "--oom-score-adj=500"
           ];
         };
 
@@ -171,6 +189,8 @@ in
             "--memory=512m"
             "--cpus=0.5"
             "--pids-limit=100"
+            # OOM-kill candidate (see jellyfin above).
+            "--oom-score-adj=500"
             "--health-cmd=curl -fsS http://localhost/ping || exit 1"
             "--health-interval=60s"
             "--health-retries=3"
@@ -228,6 +248,21 @@ in
             "--cpus=3.5"
             "--shm-size=2g"
             "--pids-limit=1500"
+            # Relative CPU weight + OOM protection for the container's own
+            # cgroup (systemd CPUWeight/OOMScoreAdjust on the unit never
+            # reached it — live-probe 2026-12-21: the scope sits at the
+            # default cpu.weight 100). docker run has no v2-native weight
+            # flag; runc maps v1 shares [2,262144] onto v2 weight [1,10000]
+            # as 1 + (shares-2)*9999/262142, so 26193 shares = cpu.weight
+            # 1000 — exactly what CPUWeight=1000 meant. The other containers
+            # stay unflagged: an explicit 1024 shares lands at weight 39,
+            # BELOW the kernel default 100. Deliberately no --memory: Silo
+            # bundles PostgreSQL + Redis and its 6G tmpfs scratch is charged
+            # to this cgroup — a cap that forgot either would OOM-kill the
+            # whole container. No --blkio-weight either: cgroup-v2 io.weight
+            # only takes effect under the BFQ scheduler (here: none).
+            "--cpu-shares=26193"
+            "--oom-score-adj=-500"
             # No --stop-timeout needed: the oci-containers unit has no
             # ExecStop — systemd SIGTERMs the attached docker run client,
             # sig-proxy forwards to s6, and the module's hardcoded
@@ -252,6 +287,10 @@ in
             "--memory=256m"
             "--cpus=0.25"
             "--pids-limit=75"
+            # cpu.weight 50 via the shares→weight map (see silo above), and
+            # first OOM-kill candidate.
+            "--cpu-shares=1288"
+            "--oom-score-adj=700"
             # Healthcheck gap closed (audit 2026-11-18): cadvisor is the
             # lynchpin of the ContainerDown alert (monitoring.nix) but was
             # the only container without a healthcheck. The image ships
@@ -335,69 +374,16 @@ in
         '';
       };
 
-      # Resource limits only - cleanup handled by oci-containers.
-      # startLimit* go TOP-LEVEL, not inside serviceConfig: they are [Unit]
-      # keys, and systemd ignores them in [Service] ("Unknown lvalue").
-      # Scope caveat (live-verified 2026-12-04): CPUWeight/IOWeight/
-      # OOMScoreAdjust apply to THIS unit's cgroup, which only ever holds
-      # the short-lived `docker run` client — the container itself runs in
-      # dockerd's /system.slice/docker-<id>.scope (a sibling). The real
-      # container limits are the --cpus/--pids-limit flags above.
-      "docker-silo" = {
-        startLimitBurst = 10;
-        startLimitIntervalSec = 300;
-        serviceConfig = {
-          # mkForce: the oci-containers module plain-sets on-failure, under
-          # which a container that exits 0 stays down until the Sunday
-          # refresh restarts it — wrong for the primary media server.
-          Restart = lib.mkForce "always";
-          IOWeight = 8000;
-          CPUWeight = 1000;
-          OOMScoreAdjust = -500;
-        };
-      };
-
-      # Both data disks are nofail: without this gate a failed/late mount
-      # lets dockerd auto-create the bind sources as empty dirs on the root
-      # FS and the containers boot with empty libraries.
-      "docker-jellyfin".unitConfig.RequiresMountsFor = [ "/mnt/storage" ];
-      "docker-audiobookshelf".unitConfig.RequiresMountsFor = [ "/mnt/storage" ];
-      "docker-silo".unitConfig.RequiresMountsFor = [ "/mnt/storage" ];
-
-      "docker-jellyfin" = {
-        startLimitBurst = 10;
-        startLimitIntervalSec = 300;
-        serviceConfig = {
-          # mkForce: see the docker-silo note (module plain-sets on-failure).
-          Restart = lib.mkForce "always";
-          IOWeight = 100;
-          CPUWeight = 100;
-          OOMScoreAdjust = 500;
-        };
-      };
-
-      "docker-audiobookshelf" = {
-        startLimitBurst = 10;
-        startLimitIntervalSec = 300;
-        serviceConfig = {
-          # mkForce: see the docker-silo note (module plain-sets on-failure).
-          Restart = lib.mkForce "always";
-          IOWeight = 100;
-          CPUWeight = 100;
-          OOMScoreAdjust = 500;
-        };
-      };
-
-      "docker-cadvisor" = {
-        startLimitBurst = 10;
-        startLimitIntervalSec = 300;
-        serviceConfig = {
-          # mkForce: see the docker-silo note (module plain-sets on-failure).
-          Restart = lib.mkForce "always";
-          CPUWeight = 50;
-          OOMScoreAdjust = 700;
-        };
-      };
+      # Shared policy for all four container units (containerUnit /
+      # storageGate in let). Per-container priorities are docker flags on
+      # each container above: systemd weights on these units only ever
+      # covered the attached `docker run` client, never the container
+      # (dockerd's docker-<id>.scope — live-probe 2026-12-21, and the
+      # 2026-12-04 promotion round already flagged this for the weights).
+      "docker-silo" = containerUnit // storageGate;
+      "docker-jellyfin" = containerUnit // storageGate;
+      "docker-audiobookshelf" = containerUnit // storageGate;
+      "docker-cadvisor" = containerUnit;
 
       "docker-image-refresh" = {
         description = "Pull latest Docker images and restart changed containers";
