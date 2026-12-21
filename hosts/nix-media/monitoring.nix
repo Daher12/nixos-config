@@ -95,16 +95,17 @@ let
           render_sum  += $7; video_sum += $13; enhance_sum += $16; samples++
         }
         END {
-          if (samples > 0) {
-            ravg = render_sum / samples
-            vavg = video_sum / samples
-            eavg = enhance_sum / samples
-            busy = ravg
-            if (vavg > busy) busy = vavg
-            if (eavg > busy) busy = eavg
-          } else {
-            ravg = 0; vavg = 0; eavg = 0; busy = 0
-          }
+          # No data lines = intel_gpu_top produced nothing (no PMU access,
+          # timeout, kernel regression). Emit nothing and fail, so the caller
+          # drops the stale file — a published 0 would read as "idle GPU".
+          if (samples == 0)
+            exit 1
+          ravg = render_sum / samples
+          vavg = video_sum / samples
+          eavg = enhance_sum / samples
+          busy = ravg
+          if (vavg > busy) busy = vavg
+          if (eavg > busy) busy = eavg
           printf "intel_gpu_engine_busy_percent{engine=\"render\"} %.2f\n", ravg
           printf "intel_gpu_engine_busy_percent{engine=\"video\"} %.2f\n", vavg
           printf "intel_gpu_engine_busy_percent{engine=\"videoenhance\"} %.2f\n", eavg
@@ -116,6 +117,10 @@ let
     if [ -s "$TMPFILE" ]; then
       mv "$TMPFILE" "$OUTFILE"
       chmod 644 "$OUTFILE"
+    else
+      # Delete the last good file too: a stale series (or zeros) looks like
+      # an idle GPU. No series at all is what GpuMetricsMissing alerts on.
+      rm -f "$TMPFILE" "$OUTFILE"
     fi
   '';
 in
