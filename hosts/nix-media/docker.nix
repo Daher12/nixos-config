@@ -252,8 +252,8 @@ in
             "--pids-limit=1500"
             # Relative CPU weight + OOM protection for the container's own
             # cgroup (systemd CPUWeight/OOMScoreAdjust on the unit never
-            # reached it — live-probe 2026-12-21: the scope sits at the
-            # default cpu.weight 100). docker run has no v2-native weight
+            # reached it — live-probe 2026-12-21, before this flag: the scope
+            # sat at the default cpu.weight 100). docker run has no v2-native
             # flag; runc maps v1 shares [2,262144] onto v2 weight [1,10000]
             # as 1 + (shares-2)*9999/262142, so 26193 shares = cpu.weight
             # 1000 — exactly what CPUWeight=1000 meant. The other containers

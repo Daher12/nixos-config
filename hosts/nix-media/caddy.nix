@@ -122,8 +122,6 @@ in
   services.caddy = {
     enable = true;
 
-    # Hardcoded tailnet MagicDNS zone — breaks silently if the tailnet is
-    # ever renamed (no clean eval-time source; accepted literal).
     virtualHosts."${fqdn}".extraConfig = ''
       tls { get_certificate tailscale }
       header {

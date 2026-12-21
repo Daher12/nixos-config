@@ -178,6 +178,9 @@ in
 {
   sops = {
     secrets = {
+      # First run only (Grafana docs: "Set once on first-run"): changing the
+      # secret and restarting grafana does NOT change the password. Rotate
+      # with `grafana cli admin reset-admin-password` on the host instead.
       "grafana_admin_password" = {
         restartUnits = [ "grafana.service" ];
       };
@@ -358,6 +361,8 @@ in
           allow_sign_up = false;
           default_theme = "dark";
         };
+        # Intentional: dashboards open from the landing page without a login
+        # (read-only Viewer). Remove the block to require a login instead.
         "auth.anonymous" = {
           enabled = true;
           org_name = "Main Org.";

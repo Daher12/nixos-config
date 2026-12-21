@@ -85,9 +85,10 @@ class AlertHandler(http.server.BaseHTTPRequestHandler):
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(send_alert, alerts))
 
-        # 502 makes Alertmanager retry the whole group, so alerts that DID
-        # reach ntfy get re-pushed on the retry — accepted duplicates in
-        # exchange for not silently dropping the failed ones.
+        # 502 makes Alertmanager retry the whole group (with backoff, so more
+        # than once per group_interval), and alerts that DID reach ntfy get
+        # re-pushed — accepted duplicates in exchange for not silently
+        # dropping the failed ones.
         self.reply(HTTPStatus.OK if all(results) else HTTPStatus.BAD_GATEWAY)
 
     def log_message(self, format, *args):
