@@ -52,10 +52,7 @@
 
   # --- Hardware & Boot ---
   boot = {
-    # 3 (not 0) for the 26.11 upgrade boot: the old and new generations both
-    # need to be reachable in the menu if 26.11 misbehaves. Restore 0 in the
-    # post-upgrade cleanup commit.
-    loader.timeout = 3;
+    loader.timeout = 0;
     # Resume device for hibernation: the LUKS device holding the swapfile
     # (/var/lib/swap/swapfile). Kernel param `resume` comes from this; the
     # btrfs-specific `resume_offset` is set in features.kernel.extraParams.
