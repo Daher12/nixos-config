@@ -19,6 +19,9 @@ in
       description = ''
         Enable GDM automatic login. Note: GDM starts the GNOME session
         unlocked; unlike the niri profile there is no lock-screen gate.
+        No password is typed either, so the login keyring stays locked and
+        apps keeping secrets in it (browsers, NetworkManager) will prompt to
+        unlock it unless its password is empty.
       '';
     };
 
@@ -94,7 +97,10 @@ in
           udev.packages = [ pkgs.gnome-settings-daemon ];
         };
 
-        security.pam.services.gdm.enableGnomeKeyring = true;
+        # No PAM line needed: the gdm-* PAM services take their keyring rules
+        # from security.pam.services.login.enableGnomeKeyring, which upstream's
+        # gnome-keyring module already sets. GDM only accepts "gdm-*" service
+        # names, so a bare `gdm` service is never consulted.
 
         environment = {
           # With core-apps.enable = false above, the only GNOME packages
@@ -125,7 +131,6 @@ in
             pkgs.gnome-themes-extra
             pkgs.gnomeExtensions.user-themes
             pkgs.gnomeExtensions.blur-my-shell
-            pkgs.gtk3
             pkgs.papers
           ];
         };
