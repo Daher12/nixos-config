@@ -36,7 +36,14 @@ in
     };
 
     environment.persistence = lib.mkIf config.features.impermanence.enable {
-      "/persist/system".directories = [ cfg.pkiBundle ];
+      # Holds the UEFI signing keys. Impermanence applies `mode` only when it
+      # creates the directory — existing hosts need a one-time chmod 700.
+      "/persist/system".directories = [
+        {
+          directory = cfg.pkiBundle;
+          mode = "0700";
+        }
+      ];
     };
   };
 }
