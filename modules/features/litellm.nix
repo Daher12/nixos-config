@@ -19,7 +19,8 @@
 #          enable = true;
 #          configFile = config.sops.secrets."litellm_config".path;
 #        };
-#   3. switch. (A plain static path also works — that is what the VM test uses.)
+#   3. switch. (A plain static path outside the store also works — that is
+#      what the VM test uses.)
 {
   config,
   lib,
@@ -52,14 +53,21 @@ in
     };
 
     configFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
+      # inStore = false: a ./config.yaml literal would be copied into the
+      # world-readable store — the type rejects store paths.
+      type = lib.types.nullOr (
+        lib.types.pathWith {
+          inStore = false;
+          absolute = true;
+        }
+      );
       default = null;
       example = "/run/secrets/litellm_config";
       description = ''
-        Path to the litellm config.yaml. Required when enable = true. Fed to
-        the service via systemd LoadCredential (i.e. copied readable-by-service
-        to /run/credentials/), so a sops-rendered root-owned 0400 file works
-        despite DynamicUser.
+        Path to the litellm config.yaml, outside the Nix store. Required when
+        enable = true. Fed to the service via systemd LoadCredential (i.e.
+        copied readable-by-service to /run/credentials/), so a sops-rendered
+        root-owned 0400 file works despite DynamicUser.
       '';
     };
   };
@@ -93,11 +101,38 @@ in
         LoadCredential = [ "litellm-config:${cfg.configFile}" ];
         DynamicUser = true;
         StateDirectory = "litellm";
-        # Harden: read-only root, private tmp, no privileges, loopback sockets.
+        # Hardening = upstream services.litellm's list (nixos/modules/services/
+        # misc/litellm.nix, exercised by nixos/tests/litellm.nix) plus
+        # CapabilityBoundingSet/PrivateDevices/ProcSubset/SystemCallFilter.
+        # DynamicUser already implies ProtectSystem=strict, PrivateTmp,
+        # NoNewPrivileges and RestrictSUIDSGID (systemd.exec(5)); ProtectHome
+        # is upgraded from the implied read-only to fully hidden.
+        # RestrictAddressFamilies limits socket FAMILIES (Unix + IPv4/IPv6),
+        # not interfaces.
+        CapabilityBoundingSet = [ "" ];
+        PrivateDevices = true;
+        PrivateUsers = true;
         ProtectSystem = "strict";
         ProtectHome = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        ProtectClock = true;
+        ProtectProc = "invisible";
+        ProcSubset = "pid";
         PrivateTmp = true;
         NoNewPrivileges = true;
+        LockPersonality = true;
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [
+          "@system-service"
+          "~@privileged"
+        ];
+        UMask = "0077";
         RestrictAddressFamilies = [
           "AF_INET"
           "AF_INET6"
