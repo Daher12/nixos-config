@@ -409,7 +409,7 @@ in
           # answer (mimeapps.list is a store symlink) — the mailto pin above
           # is the declarative replacement.
           "mail.shell.checkDefaultClient" = false;
-          # FluentBird (home.file chrome entries below) is a userChrome
+          # FluentBird (home.file chrome entries above) is a userChrome
           # theme; without this pref Thunderbird ignores profile chrome
           # stylesheets entirely.
           "toolkit.legacyUserProfileCustomizations.stylesheets" = true;
