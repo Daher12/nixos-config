@@ -23,7 +23,6 @@ in
       # Fleet constant: Tailscale IP of nix-media, the only NFS server.
       default = "100.123.189.29";
       description = "NFS Server IP or Hostname (e.g., Tailscale IP)";
-      example = "100.123.189.29";
     };
   };
 
@@ -55,14 +54,17 @@ in
       description = "Wait until the Tailscale backend reports Running";
       after = [ "tailscaled.service" ];
       requires = [ "tailscaled.service" ];
+      # No RemainAfterExit on purpose: with it the finished check stays
+      # "active (exited)", x-systemd.requires= is satisfied forever and every
+      # remount after the 600s idle unmount skips the check. Without it the
+      # unit returns to inactive and re-runs on each mount trigger.
       serviceConfig = {
         Type = "oneshot";
-        RemainAfterExit = true;
         TimeoutStartSec = "45s";
       };
       script = ''
         for _ in $(seq 1 30); do
-          state=$(${lib.getExe pkgs.tailscale} status --json 2>/dev/null \
+          state=$(${lib.getExe config.services.tailscale.package} status --json --peers=false 2>/dev/null \
             | ${lib.getExe pkgs.jq} -r '.BackendState' 2>/dev/null || echo "")
           if [ "$state" = "Running" ]; then
             exit 0
