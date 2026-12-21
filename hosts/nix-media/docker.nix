@@ -69,6 +69,10 @@ let
   # (spill is swap). Drop to a disk-backed dir under dockerPath if memory
   # pressure shows up.
   siloCachePath = "/var/cache/silo";
+  # Pre-update database copies written by docker-image-refresh before Silo
+  # moves to a new image (the bundled PostgreSQL lives in /config).
+  siloBackupPath = "${dockerPath}/silo/backups";
+
   # Policy shared by the four docker-* container units. startLimit* are
   # top-level [Unit] keys — systemd ignores them in [Service]. Restart is
   # forced to always: the oci-containers module plain-sets on-failure, under
@@ -345,6 +349,11 @@ in
     # lost, recreating it root-owned would leave silo (uid ${uid}) unable
     # to write its cache.
     "d ${dockerPath}/silo/artwork 0755 ${uid} ${gid} - -"
+    # Pre-update backup target for docker-image-refresh. Root-only on
+    # purpose: holds Silo database copies. NOT auto-healed with a `d` rule
+    # for silo/config below it — a root-owned or empty /config would boot
+    # Silo into an empty database silently.
+    "d ${siloBackupPath} 0700 root root - -"
   ];
 
   systemd = {
@@ -394,10 +403,15 @@ in
           PrivateTmp = true;
           ProtectSystem = "strict";
           ProtectHome = "read-only";
+          # The only writable path: silo's pre-update backups.
+          ReadWritePath = [ siloBackupPath ];
         };
         path = [
           pkgs.docker
           pkgs.systemd
+          pkgs.coreutils # date, du, df, cut, tail
+          pkgs.findutils # retention find
+          pkgs.rsync # silo pre-update backup
         ];
         script = ''
           set -eu
@@ -413,28 +427,91 @@ in
           # is mid-transcode; the next run re-detects running!=store and
           # restarts it. Jellyfin is pinned and absent from this list — it
           # never auto-updates, so there is no restart to guard.
+          #
+          # Failure isolation (2026-12-21): a `refresh … || rc=1` call keeps
+          # going past a failed image and fails the unit only at the end
+          # (→ OnFailure ntfy push). set -e is INERT inside a function
+          # invoked like that, so every failing command below handles its
+          # own error explicitly.
+          rc=0
+
+          # Pre-update copy of Silo's /config (the bundled PostgreSQL lives
+          # there; :latest can carry a schema migration with no way back).
+          # Postgres is stopped first, so the copy is clean; Silo is down
+          # for the copy (Sunday 03:00). Availability first: on any failure
+          # Silo comes back on the image it was running (the tag is moved
+          # back — docker run resolves the tag), the unit fails and the
+          # update is retried next run (the next pull moves the tag forward
+          # again). docker-prune removes the replaced image within the
+          # week, so its registry digest is stored beside the copy for a
+          # manual re-pull.
+          backup_silo() {
+            local container="$1" image="$2" running="$3"
+            local stamp dest need have old_ref
+            stamp=$(date +%Y%m%d-%H%M%S)
+            dest="${siloBackupPath}/pre-$stamp"
+            old_ref=$(docker inspect -f '{{index .RepoDigests 0}}' "$container" 2>/dev/null || echo unknown)
+
+            # Preflight BEFORE anything is stopped: 2x the config size free.
+            need=$(du -sb "${dockerPath}/silo/config" | cut -f1)
+            have=$(df --output=avail -B1 "${siloBackupPath}" | tail -n 1)
+            if ! [ "$need" -gt 0 ] 2>/dev/null || ! [ "$have" -gt 0 ] 2>/dev/null; then
+              echo "silo backup FAILED: cannot size (need='$need' have='$have')"
+              return 1
+            fi
+            if [ "$((need * 2))" -gt "$have" ]; then
+              echo "silo backup FAILED: need $((need * 2)) bytes free, have $have in ${siloBackupPath}"
+              return 1
+            fi
+
+            systemctl stop docker-silo.service
+            if rsync -a "${dockerPath}/silo/config/" "$dest/"; then
+              echo "$old_ref" > "${siloBackupPath}/pre-$stamp.image"
+              echo "silo backup written: $dest (replaced image: $old_ref)"
+            else
+              echo "silo backup copy FAILED - putting $image back on the running image"
+              docker tag "$running" "$image" || true
+              rm -rf -- "$dest"
+              systemctl start docker-silo.service
+              return 1
+            fi
+            # Retention: ~4 weekly copies (dirs + their digest files).
+            find "${siloBackupPath}" -mindepth 1 -maxdepth 1 -type d -name 'pre-*' -mtime +27 -exec rm -rf -- {} +
+            find "${siloBackupPath}" -mindepth 1 -maxdepth 1 -type f -name 'pre-*.image' -mtime +27 -delete
+          }
+
           refresh() {
             local image="$1" unit="$2" container="$3"
             local running new
             running=$(docker inspect -f '{{.Image}}' "$container" 2>/dev/null || echo none)
-            docker pull "$image"
+            if ! docker pull "$image"; then
+              echo "pull FAILED: $image"
+              return 1
+            fi
             new=$(docker image inspect -f '{{.Id}}' "$image")
             if [ "$running" = "$new" ]; then
               echo "up to date: $unit"
               return 0
             fi
-            if [ "$unit" = "docker-silo.service" ] && docker top silo 2>/dev/null | grep -q ffmpeg; then
-              echo "image changed but silo is transcoding - skipping restart, retried next run: $unit"
-              return 0
+            if [ "$unit" = "docker-silo.service" ]; then
+              if docker top silo 2>/dev/null | grep -q ffmpeg; then
+                echo "image changed but silo is transcoding - skipping restart, retried next run: $unit"
+                return 0
+              fi
+              if ! backup_silo "$container" "$image" "$running"; then
+                echo "silo NOT updated (backup failed) - retried next run: $unit"
+                return 1
+              fi
             fi
             systemctl restart "$unit"
             echo "restarted: $unit"
           }
-          refresh ${images.audiobookshelf} docker-audiobookshelf.service audiobookshelf
-          refresh ${images.silo} docker-silo.service silo
-          refresh ${images.cadvisor} docker-cadvisor.service cadvisor
+          refresh ${images.audiobookshelf} docker-audiobookshelf.service audiobookshelf || rc=1
+          refresh ${images.silo} docker-silo.service silo || rc=1
+          refresh ${images.cadvisor} docker-cadvisor.service cadvisor || rc=1
           # Dangling-image cleanup lives in the docker-prune timer
           # (autoPrune --all --force) — no prune here, it was double work.
+          exit "$rc"
         '';
       };
     };
