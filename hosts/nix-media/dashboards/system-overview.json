@@ -20,6 +20,7 @@
       },
       "type": "timeseries",
       "title": "CPU Usage",
+      "options": { "legend": { "showLegend": false } },
       "targets": [
         {
           "expr": "100 - (avg(irate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)",
@@ -51,21 +52,7 @@
               }
             ]
           }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "CPU Usage"
-            },
-            "properties": [
-              {
-                "id": "custom.showLegend",
-                "value": false
-              }
-            ]
-          }
-        ]
+        }
       }
     },
     {
@@ -78,6 +65,7 @@
       },
       "type": "timeseries",
       "title": "Memory Usage",
+      "options": { "legend": { "showLegend": false } },
       "targets": [
         {
           "expr": "100 * (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes))",
@@ -109,21 +97,7 @@
               }
             ]
           }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "RAM Used"
-            },
-            "properties": [
-              {
-                "id": "custom.showLegend",
-                "value": false
-              }
-            ]
-          }
-        ]
+        }
       }
     },
     {
@@ -136,6 +110,7 @@
       },
       "type": "timeseries",
       "title": "Storage Usage",
+      "options": { "legend": { "showLegend": false } },
       "targets": [
         {
           "expr": "100 - ((node_filesystem_avail_bytes{mountpoint=\"/mnt/storage\"} * 100) / node_filesystem_size_bytes{mountpoint=\"/mnt/storage\"})",
@@ -167,21 +142,7 @@
               }
             ]
           }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Storage Used"
-            },
-            "properties": [
-              {
-                "id": "custom.showLegend",
-                "value": false
-              }
-            ]
-          }
-        ]
+        }
       }
     },
     {
