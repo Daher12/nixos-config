@@ -1,4 +1,9 @@
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  options,
+  ...
+}:
 
 let
   cfg = config.features.power-tlp;
@@ -19,18 +24,10 @@ in
     };
 
     settings = lib.mkOption {
-      # Same value types as upstream services.tlp.settings. Typed so
-      # conflicting definitions fail at eval time — plain attrs merges
-      # silently and quietly keeps the last value.
-      type = lib.types.attrsOf (
-        lib.types.oneOf [
-          lib.types.bool
-          lib.types.int
-          lib.types.float
-          lib.types.str
-          (lib.types.listOf lib.types.str)
-        ]
-      );
+      # Upstream's own type (services.tlp.settings), reused so the two cannot
+      # drift. Typed so conflicting definitions fail at eval time — plain attrs
+      # merges silently and quietly keeps the last value.
+      type = options.services.tlp.settings.type;
       default = { };
       description = "TLP configuration settings";
     };
