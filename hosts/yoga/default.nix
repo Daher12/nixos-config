@@ -769,6 +769,13 @@
         "/var/lib/upower"
         "/var/db/sudo/lectured"
         "/var/lib/libvirt"
+        # NetworkManager state, persisted for secret_key (2026-12-19): root
+        # is tmpfs, so the key was rewritten ~22s after every boot and the
+        # stable-privacy IPv6 address derived from it changed with it.
+        # Directory, not a single file: NM creates the key itself when
+        # missing, and a writer that replaces a file by rename cannot
+        # update a single-file bind mount.
+        "/var/lib/NetworkManager"
         "/var/lib/AccountsService"
         "/var/lib/fwupd"
         {
