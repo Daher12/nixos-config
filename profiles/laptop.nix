@@ -101,8 +101,8 @@
     # boost never engaged. What remained was cost: the execsnoop BCC watcher
     # (~200 MB RSS peak), a renice pass on every process exec (user apps sat
     # deprioritized at nice 9), and sched_autogroup_enabled forced to 0 over
-    # kernel.nix's value (kernel.nix now pins 0 explicitly to preserve the
-    # effective behavior). No D-Bus caller existed at removal (busctl: the
+    # kernel.nix's value (the kernel default of 1 applies again — the interim
+    # pin to 0 was dropped 2026-12-19). No D-Bus caller existed at removal (busctl: the
     # daemon owned com.system76.Scheduler alone).
     #
     # logind lid policy: suspend on battery, clamshell awake on AC/docked.
