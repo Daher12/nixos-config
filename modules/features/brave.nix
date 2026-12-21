@@ -20,7 +20,11 @@ in
     extraPolicies = lib.mkOption {
       type = lib.types.attrsOf lib.types.anything;
       default = { };
-      description = "Extra/override entries merged into the managed policy file.";
+      description = ''
+        Extra/override entries merged over the module's defaults with
+        lib.recursiveUpdate: nested attrsets merge key by key, scalars and
+        lists replace the default.
+      '';
     };
   };
 
@@ -33,7 +37,7 @@ in
   # doesn't honor. Shields, De-Amp and search engine are deliberately untouched.
   config = lib.mkIf cfg.enable {
     environment.etc."brave/policies/managed/origin.json".text = builtins.toJSON (
-      {
+      lib.recursiveUpdate {
         BraveOriginFeatureEnabled = cfg.originMode;
         # Never grab the default browser (backup for --no-default-browser-check)
         DefaultBrowserSettingEnabled = false;
@@ -65,8 +69,7 @@ in
         # (QC 2026-11-25). Turn Memory Saver on in
         # brave://settings/performance until a policy name is verified
         # against brave://policy.
-      }
-      // cfg.extraPolicies
+      } cfg.extraPolicies
     );
   };
 }
