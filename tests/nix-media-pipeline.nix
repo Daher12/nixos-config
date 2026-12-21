@@ -195,7 +195,7 @@ in
       # OnCalendar/Persistent are unit-file settings, not bus properties —
       # `systemctl show -p` returns empty for them; read the unit instead.
       reboot_timer = server.succeed("systemctl cat weekly-reboot.timer")
-      assert "OnCalendar=Sun 07:30" in reboot_timer, "weekly-reboot calendar wrong"
+      assert "OnCalendar=Sun 07,09,11:30" in reboot_timer, "weekly-reboot calendar wrong"
       # NixOS serializes timerConfig booleans as true/false; systemd's own
       # canonical form is yes/no — accept either.
       assert "Persistent=true" in reboot_timer or "Persistent=yes" in reboot_timer, \

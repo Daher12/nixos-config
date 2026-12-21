@@ -9,7 +9,7 @@
     enable = true;
     dates = "05:00";
     operation = "boot";
-    flake = "path:/home/dk/nixos-config#nix-media";
+    flake = "path:/home/${mainUser}/nixos-config#nix-media";
     randomizedDelaySec = "45min";
     flags = [ "-L" ];
   };
@@ -117,8 +117,11 @@
     timers.weekly-reboot = {
       wantedBy = [ "timers.target" ];
       timerConfig = {
-        # Fires every Sunday; idempotency check in script skips if no staged update
-        OnCalendar = "Sun 07:30";
+        # 07:30, 09:30 and 11:30 — three tries per Sunday, because a skip
+        # (transcode, load > 2, uptime < 1h) would otherwise park a staged
+        # generation for a week (the script exits 0 on a skip, so nothing
+        # pages). systemd lists the hours: `Sun 07,09,11:30`.
+        OnCalendar = "Sun 07,09,11:30";
         Persistent = true;
       };
     };
