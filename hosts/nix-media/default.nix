@@ -42,12 +42,18 @@ in
     # size is host-specific.
     boot.tmpfs.size = "4G";
 
-    nix.gc = {
-      automatic = true;
-      dates = "Sun 04:00";
-      # 30d: daily autoUpgrade generations pile up fast; boot
-      # configurationLimit caps entries, so longer retention is dead weight.
-      flags = "--delete-older-than 30d";
+    nix = {
+      gc = {
+        automatic = true;
+        dates = "Sun 04:00";
+        # 30d: daily autoUpgrade generations pile up fast; boot
+        # configurationLimit caps entries, so longer retention is dead weight.
+        flags = "--delete-older-than 30d";
+      };
+      # Pinned to the old default (Monday 00:00): the module default moved to
+      # Sun 04:30 on 2026-12-19, but this host's Sunday already carries the
+      # docker refresh 03:00, GC 04:00, autoUpgrade 05:00 and the weekly reboot.
+      optimise.dates = [ "weekly" ];
     };
 
     # No extra trusted user on this host: dk is already root-equivalent via

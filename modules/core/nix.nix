@@ -26,7 +26,10 @@ in
 
       dates = lib.mkOption {
         type = lib.types.str;
-        default = "weekly";
+        # Staggered against optimise.dates: both used to be "weekly" (Monday
+        # 00:00) and walked the store concurrently. GC runs first — it frees
+        # the paths optimise would otherwise dedupe.
+        default = "Sun 03:00";
         description = "When to run garbage collection";
       };
 
@@ -45,7 +48,10 @@ in
       };
       dates = lib.mkOption {
         type = lib.types.listOf lib.types.str;
-        default = [ "weekly" ];
+        # 90 min after gc.dates, plus upstream's 30-min RandomizedDelaySec.
+        # Both timers are Persistent (upstream default), so a laptop asleep
+        # through the slot catches up at the next wake.
+        default = [ "Sun 04:30" ];
         description = "When to run Nix store optimisation";
       };
     };
@@ -94,9 +100,11 @@ in
         connect-timeout = 5;
         download-attempts = 3;
 
-        # keep-derivations/keep-outputs removed 2026-12-10: false is the nix
-        # built-in default for both.
-        log-lines = lib.mkDefault 25;
+        # keep-derivations/keep-outputs removed 2026-12-10: true/false are the
+        # built-in defaults. log-lines likewise not set: 25 is the default.
+        # accept-flake-config = false is an intentional pin — Lix defaults to
+        # `ask`, which would prompt (or fail non-interactively) on any foreign
+        # flake that declares nixConfig.
         accept-flake-config = false;
         flake-registry = "";
       };
