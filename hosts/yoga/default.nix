@@ -327,7 +327,7 @@
     # instantly ("PM: suspend entry (deep)" → exit in the same second, every
     # cycle; mem_sleep_default=deep comes from nixos-hardware). The "then
     # hibernate after 2h" half of suspend-then-hibernate is implemented by
-    # the system-sleep hook below — systemd 260's built-in s2h silently
+    # the system-sleep hook in hosts/yoga/yoga-s2h.nix — systemd 260's built-in s2h silently
     # cancels itself on this machine (see REPO_OVERVIEW Known Gotchas).
     sleep.settings.Sleep = {
       # systemd 260's sleep.conf key for /sys/power/mem_sleep is
@@ -622,9 +622,9 @@
     # Lid policy is inherited from profiles/laptop.nix (suspend on battery,
     # ignore on AC/docked) — deliberately NOT "suspend-then-hibernate":
     # systemd 260's built-in s2h never hibernates on this machine. The
-    # "then hibernate after 2h" half lives in the system-sleep hook below
-    # instead (hosts/yoga/yoga-s2h.nix — full design rationale and the
-    # s2h failure analysis in its header and REPO_OVERVIEW Known Gotchas).
+    # "then hibernate after 2h" half lives in the system-sleep hook in
+    # hosts/yoga/yoga-s2h.nix (full design rationale and the s2h failure
+    # analysis in its header and REPO_OVERVIEW Known Gotchas).
 
     # journald 200M cap: core fleet default (modules/core/systemd.nix).
     # sshd hardening via core.openssh (PasswordAuthentication=no,
