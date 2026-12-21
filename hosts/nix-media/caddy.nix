@@ -6,6 +6,10 @@
 }:
 
 let
+  # Hardcoded tailnet MagicDNS zone — breaks silently if the tailnet is
+  # ever renamed (no clean eval-time source; accepted literal).
+  fqdn = "${config.networking.hostName}.tail6db26.ts.net";
+
   # --- Service Definitions (Single Source of Truth) ---
   # Ports come from roles.media.ports (shared with docker.nix binds and
   # monitoring.nix scrape targets); icon/title/description are caddy-local.
@@ -32,6 +36,9 @@ let
       title = "Grafana";
       description = "System monitoring and metrics";
       healthEndpoint = "/grafana/api/health";
+      # Grafana is rooted at /grafana (serve_from_sub_path in
+      # monitoring.nix) — keep the prefix, don't strip it.
+      stripPrefix = false;
     };
   };
 
@@ -45,7 +52,7 @@ let
       icon = "film";
       title = "Silo";
       description = "Media streaming: Movies, TV, and Kids";
-      url = "https://${config.networking.hostName}.tail6db26.ts.net:${toString config.roles.media.ports.siloHttps}/";
+      url = "https://${fqdn}:${toString config.roles.media.ports.siloHttps}/";
       # Ready endpoint exposed under the main vhost (see /silo-health).
       healthEndpoint = "/silo-health";
     };
@@ -90,18 +97,23 @@ let
     redir @redirect_${name} /${name}/ 308
   '';
 
+  # One proxied service's handle block. stripPrefix=false for services
+  # rooted at their own path (Grafana: serve_from_sub_path in
+  # monitoring.nix) — the flag decides the branch, not the name.
+  # Two explicit branches instead of an optionalString line: an omitted
+  # line mid-block would leave a blank line caddy fmt does not squeeze.
   mkHandle =
     name: cfg:
-    if name == "grafana" then
+    if cfg.stripPrefix or true then
       ''
         handle /${name}/* {
+          uri strip_prefix /${name}
           reverse_proxy http://127.0.0.1:${toString cfg.port}
         }
       ''
     else
       ''
         handle /${name}/* {
-          uri strip_prefix /${name}
           reverse_proxy http://127.0.0.1:${toString cfg.port}
         }
       '';
@@ -112,7 +124,7 @@ in
 
     # Hardcoded tailnet MagicDNS zone — breaks silently if the tailnet is
     # ever renamed (no clean eval-time source; accepted literal).
-    virtualHosts."${config.networking.hostName}.tail6db26.ts.net".extraConfig = ''
+    virtualHosts."${fqdn}".extraConfig = ''
       tls { get_certificate tailscale }
       header {
         X-Content-Type-Options "nosniff"
@@ -128,20 +140,23 @@ in
       }
 
       # Generated Redirects (e.g., /jellyfin -> /jellyfin/)
-      ${lib.concatMapStrings (name: mkRedirect name proxiedServices.${name}) (
-        lib.attrNames proxiedServices
-      )}
+      ${lib.concatStrings (lib.mapAttrsToList mkRedirect proxiedServices)}
 
       # Generated Proxy Handles
-      ${lib.concatMapStrings (name: mkHandle name proxiedServices.${name}) (
-        lib.attrNames proxiedServices
-      )}
+      ${lib.concatStrings (lib.mapAttrsToList mkHandle proxiedServices)}
 
       # Default: Landing Dashboard
       handle / {
         root * /etc/caddy
         try_files /landing.html
         file_server
+      }
+
+      # Everything else: an explicit 404 (with no matching handle Caddy
+      # answers 200 with an empty body). Keep this the LAST handle — it
+      # has no matcher and relies on its position to not shadow the rest.
+      handle {
+        respond "Not found" 404
       }
     '';
 
