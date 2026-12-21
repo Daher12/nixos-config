@@ -94,12 +94,14 @@ in
         # needs no audio group, and `input` lets any process running as this
         # user read all keystrokes even on Wayland. Real consumers add it
         # per-consumer — e.g. libvirt evdev passthrough in
-        # modules/features/virtualization.nix.
+        # modules/features/virtualization.nix. `render` dropped 2026-12-19:
+        # it grants nothing — every group-render device node (renderD*, kfd,
+        # accel) is mode 0666 (systemd 50-udev-default.rules), and card*
+        # access comes from the video group / logind's seat ACL.
         extraGroups = [
           "networkmanager"
           "wheel"
           "video"
-          "render"
         ];
       };
 
@@ -107,6 +109,8 @@ in
     };
 
     security.sudo = {
+      # true is the upstream default — kept as an explicit pin: it is one of
+      # the two sudo mitigations named at sudoTimeout above.
       wheelNeedsPassword = true;
       # Per-tty tickets stay enabled (the default): one successful sudo
       # must not unlock every terminal for the timeout window.
