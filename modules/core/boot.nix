@@ -98,7 +98,11 @@ in
                 # nixpkgs bump that moves the plugin dir empties the globs
                 # above — fail the build instead of shipping a splash-less
                 # initrd. Upstream drift that ADDS files is not caught here.
-                { test -e "$out/${module}.so" && test -e "$out/details.so" && test -e "$out/renderers/drm.so"; } || {
+                # script/text themes keep the label-*.so files — guard the
+                # freetype one too.
+                { test -e "$out/${module}.so" && test -e "$out/details.so" && test -e "$out/renderers/drm.so"${
+                  lib.optionalString (!labelFree) ''&& test -e "$out/label-freetype.so"''
+                }; } || {
                   echo "ERROR: plymouth initrd plugins incomplete — upstream layout changed?" >&2
                   exit 1
                 }
@@ -123,11 +127,14 @@ in
       # silently override consoleLogLevel's value). nowatchdog moved to
       # profiles/laptop.nix — it is a power setting, not a boot-quietness
       # one, and the old coupling left it ON on non-silent nix-media.
+      # systemd.show_status likewise NOT listed: `quiet` already makes systemd
+      # default it to `error` — failed-unit lines stay visible when the splash
+      # is absent, boot is otherwise quiet. The old explicit `false` hid the
+      # failure lines too (systemd(1), KERNEL COMMAND LINE).
       kernelParams = lib.mkIf cfg.silent [
         "quiet"
         "plymouth.use-simpledrm"
         "vt.global_cursor_default=0"
-        "systemd.show_status=false"
         "udev.log_level=3"
         "systemd.log_level=warning"
       ];
