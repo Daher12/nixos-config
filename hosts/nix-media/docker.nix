@@ -349,8 +349,9 @@ in
     "d ${dockerPath}/silo/artwork 0755 ${uid} ${gid} - -"
     # Pre-update backup target for docker-image-refresh. Root-only on
     # purpose: holds Silo database copies. NOT auto-healed with a `d` rule
-    # for silo/config below it — a root-owned or empty /config would boot
-    # Silo into an empty database silently.
+    # for silo/config below it: a tmpfiles-created EMPTY /config would boot
+    # Silo into a silent empty database — a missing dir is a data-loss
+    # event and must fail loudly instead.
     "d ${siloBackupPath} 0700 root root - -"
   ];
 
@@ -463,6 +464,15 @@ in
             fi
 
             systemctl stop docker-silo.service
+            # A failed/timed-out stop can leave the old container alive
+            # (SIGKILLed docker run client) — copying then would snapshot a
+            # LIVE database. Fail instead of trusting the stop.
+            if docker inspect silo >/dev/null 2>&1; then
+              echo "silo backup FAILED: container still running after stop - not updating"
+              docker tag "$running" "$image" || true
+              systemctl start docker-silo.service
+              return 1
+            fi
             if rsync -a "${dockerPath}/silo/config/" "$dest/"; then
               echo "$old_ref" > "${siloBackupPath}/pre-$stamp.image"
               echo "silo backup written: $dest (replaced image: $old_ref)"
@@ -480,7 +490,7 @@ in
 
           refresh() {
             local image="$1" unit="$2" container="$3"
-            local running new
+            local running new top
             running=$(docker inspect -f '{{.Image}}' "$container" 2>/dev/null || echo none)
             if ! docker pull "$image"; then
               echo "pull FAILED: $image"
@@ -492,7 +502,13 @@ in
               return 0
             fi
             if [ "$unit" = "docker-silo.service" ]; then
-              if docker top silo 2>/dev/null | grep -q ffmpeg; then
+              # Fail CLOSED: a docker top error (busy daemon) must not look
+              # like "no transcode" — treat the silo restart as skippable.
+              if ! top=$(docker top silo 2>/dev/null) && [ "$running" != none ]; then
+                echo "docker top failed - assuming silo is busy, retried next run: $unit"
+                return 0
+              fi
+              if printf '%s\n' "$top" | grep -q ffmpeg; then
                 echo "image changed but silo is transcoding - skipping restart, retried next run: $unit"
                 return 0
               fi
