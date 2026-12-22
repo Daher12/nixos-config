@@ -199,7 +199,11 @@ in
             "--pids-limit=100"
             # OOM-kill candidate (see jellyfin above).
             "--oom-score-adj=500"
-            "--health-cmd=curl -fsS http://localhost/ping || exit 1"
+            # wget, not curl (QC 2026-12-22): the floating :latest image no
+            # longer bundles curl, so the old healthcheck logged
+            # "curl: not found" and the container sat permanently unhealthy.
+            # Same busybox-wget switch cadvisor already got.
+            "--health-cmd=wget -q -O- http://localhost/ping || exit 1"
             "--health-interval=60s"
             "--health-retries=3"
           ];
