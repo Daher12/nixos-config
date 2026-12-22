@@ -472,7 +472,10 @@ in
             local stamp dest need have old_ref
             stamp=$(date +%Y%m%d-%H%M%S)
             dest="${siloBackupPath}/pre-$stamp"
-            old_ref=$(docker inspect -f '{{index .RepoDigests 0}}' "$container" 2>/dev/null || echo unknown)
+            # RepoDigests is an IMAGE field — inspect the image ID, not the
+            # container (containers have no such field; QC 2026-12-22: the
+            # first live backup recorded "unknown").
+            old_ref=$(docker image inspect -f '{{index .RepoDigests 0}}' "$running" 2>/dev/null || echo unknown)
 
             # Preflight BEFORE anything is stopped: 2x the config size free.
             need=$(du -sb "${dockerPath}/silo/config" | cut -f1)
