@@ -421,8 +421,12 @@ in
           PrivateTmp = true;
           ProtectSystem = "strict";
           ProtectHome = "read-only";
-          # The only writable path: silo's pre-update backups.
-          ReadWritePath = [ siloBackupPath ];
+          # The only writable path: silo's pre-update backups. PLURAL is the
+          # systemd directive — ReadWritePath (singular) passes eval but
+          # systemd silently drops it as an unknown key (no warning logged on
+          # this systemd), leaving ProtectHome=read-only in force (hit live
+          # 2026-12-22: rsync saw EROFS on the backup).
+          ReadWritePaths = [ siloBackupPath ];
         };
         path = [
           pkgs.docker
