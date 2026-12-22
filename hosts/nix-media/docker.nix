@@ -264,16 +264,20 @@ in
             # cgroup (systemd CPUWeight/OOMScoreAdjust on the unit never
             # reached it — live-probe 2026-12-21, before this flag: the scope
             # sat at the default cpu.weight 100). docker run has no v2-native
-            # flag; runc maps v1 shares [2,262144] onto v2 weight [1,10000]
-            # as 1 + (shares-2)*9999/262142, so 26193 shares = cpu.weight
-            # 1000 — exactly what CPUWeight=1000 meant. The other containers
-            # stay unflagged: an explicit 1024 shares lands at weight 39,
-            # BELOW the kernel default 100. Deliberately no --memory: Silo
-            # bundles PostgreSQL + Redis and its 6G tmpfs scratch is charged
-            # to this cgroup — a cap that forgot either would OOM-kill the
-            # whole container. No --blkio-weight either: cgroup-v2 io.weight
-            # only takes effect under the BFQ scheduler (here: none).
-            "--cpu-shares=26193"
+            # flag; runc ≥ 1.3.2 (docker 29, live-verified 2026-12-22)
+            # converts shares via the new quadratic formula
+            # w = 10^(L²/612 + 125L/612 − 7/34), L = log2(shares), rounded:
+            # 17616 shares → cpu.weight 1000 — exactly what CPUWeight=1000
+            # meant (the classic 1+(s−2)·9999/262142 mapping gave 1393 here —
+            # measured before this correction). The other containers stay
+            # unflagged: under this formula 1024 shares maps to exactly the
+            # default 100, so flagging them would be a no-op. Deliberately no
+            # --memory: Silo bundles PostgreSQL + Redis and its 6G tmpfs
+            # scratch is charged to this cgroup — a cap that forgot either
+            # would OOM-kill the whole container. No --blkio-weight either:
+            # cgroup-v2 io.weight only takes effect under the BFQ scheduler
+            # (here: none).
+            "--cpu-shares=17616"
             "--oom-score-adj=-500"
             # Graceful-stop window. The oci-containers unit DOES have an
             # ExecStop — the module's `docker stop silo` (QC 2026-12-21,
@@ -305,7 +309,7 @@ in
             "--pids-limit=75"
             # cpu.weight 50 via the shares→weight map (see silo above), and
             # first OOM-kill candidate.
-            "--cpu-shares=1288"
+            "--cpu-shares=418"
             "--oom-score-adj=700"
             # Healthcheck gap closed (audit 2026-11-18): cadvisor is the
             # lynchpin of the TargetDown alert (monitoring.nix) but was
