@@ -70,8 +70,14 @@ let
   # pressure shows up.
   siloCachePath = "/var/cache/silo";
   # Pre-update database copies written by docker-image-refresh before Silo
-  # moves to a new image (the bundled PostgreSQL lives in /config).
-  siloBackupPath = "${dockerPath}/silo/backups";
+  # moves to a new image (the bundled PostgreSQL lives in /config). Under
+  # /var/lib on purpose, NOT /home/dk/docker/silo: that chain flips
+  # dk-owned → root-owned mid-path, and systemd-tmpfiles REFUSES to create
+  # root-owned entries across such an unsafe path transition (hit live
+  # 2026-12-22). /var/lib is all-root, on the same 331G ext4, and this host
+  # has no impermanence, so the copies survive reboots with no extra
+  # persistence config.
+  siloBackupPath = "/var/lib/silo-backups";
 
   # Policy shared by the four docker-* container units. startLimit* are
   # top-level [Unit] keys — systemd ignores them in [Service]. Restart is
@@ -351,11 +357,12 @@ in
     # lost, recreating it root-owned would leave silo (uid ${uid}) unable
     # to write its cache.
     "d ${dockerPath}/silo/artwork 0755 ${uid} ${gid} - -"
-    # Pre-update backup target for docker-image-refresh. Root-only on
-    # purpose: holds Silo database copies. NOT auto-healed with a `d` rule
-    # for silo/config below it: a tmpfiles-created EMPTY /config would boot
-    # Silo into a silent empty database — a missing dir is a data-loss
-    # event and must fail loudly instead.
+    # Pre-update backup target for docker-image-refresh (all-root chain —
+    # see siloBackupPath above). Root-only on purpose: holds Silo database
+    # copies. NOT auto-healed with a `d` rule for silo/config below it: a
+    # tmpfiles-created EMPTY /config would boot Silo into a silent empty
+    # database — a missing dir is a data-loss event and must fail loudly
+    # instead.
     "d ${siloBackupPath} 0700 root root - -"
   ];
 
