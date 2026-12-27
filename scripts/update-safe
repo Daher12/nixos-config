@@ -9,8 +9,11 @@ Usage:
 --pin appends a manually-pinned flake input to the update list (repeatable).
 The safe inputs (nixpkgs, home-manager, sops-nix, ...) update every run; the
 deliberate pins only move when passed here:
-  --pin lanzaboote  --pin spotx-nix
-  --pin noctalia  --pin noctalia-greeter
+  --pin spotx-nix                          lock-only pin: follows upstream
+  --pin lanzaboote                         tag-pinned in flake.nix
+  --pin noctalia  --pin noctalia-greeter   tag-pinned in flake.nix (paired)
+The tag-pinned three resolve the SAME release again unless the tag in
+flake.nix was edited first: bump = edit the tag(s), then pass --pin.
 
 After a successful build the updated flake.lock is committed automatically
 (pathspec-limited to flake.lock — nothing else staged in the tree is swept
@@ -24,7 +27,7 @@ Examples:
   update-safe latitude test
   update-safe yoga boot
   update-safe nix-media switch
-  update-safe yoga boot --pin noctalia --pin noctalia-greeter
+  update-safe yoga boot --pin noctalia --pin noctalia-greeter   # after editing both tags in flake.nix
   update-safe yoga boot --push
 EOF
 }

@@ -258,7 +258,7 @@ Steps:
 6. Optionally activates: `test` (temporary), `boot` (next boot), `switch` (live)
 7. `--push` publishes the commit — without it, push manually; nix-media's daily `git pull --ff-only` only sees the bump once it is on main
 
-Safe inputs are updated; locked inputs (lanzaboote, spotx-nix, noctalia, noctalia-greeter) are NOT updated by default. `--pin <input>` (repeatable) opts a pin into this run's update — e.g. `update-safe yoga boot --pin noctalia --pin noctalia-greeter` (since 2026-10-19). The former lucid refusal guard died with the lucid input 2026-11-14.
+Safe inputs are updated; locked inputs (lanzaboote, spotx-nix, noctalia, noctalia-greeter) are NOT updated by default. `--pin <input>` (repeatable) opts a pin into this run's update — e.g. `update-safe yoga boot --pin noctalia --pin noctalia-greeter` (since 2026-10-19). The former lucid refusal guard died with the lucid input 2026-11-14. Tag-pinned inputs (`lanzaboote`, `noctalia`, `noctalia-greeter`) have their release fixed in the `flake.nix` URL — `--pin` only re-locks that same tag, so a bump = edit the tag(s) first, then pass `--pin`. Only `spotx-nix` (lock-only pin) follows upstream through `--pin`.
 
 ### `test-suite` — Shared Verification Suite (added 2026-11-01)
 
@@ -281,10 +281,10 @@ Four flake inputs are deliberately **held back** — `scripts/update-safe` (with
 
 | Input | Pinned to | Why held | Bump procedure |
 |---|---|---|---|
-| `noctalia` | tag `v5.8.0` | The session shell on yoga — no upstream binary cache without follows, so its own nixpkgs rides along (second nixpkgs eval) | `nix flake update noctalia` together with noctalia-greeter (paired), then smoke-test shell AND greeter |
-| `noctalia-greeter` | tag `v1.7.3` | Paired greetd greeter (own bundled wlroots compositor) | `nix flake update noctalia-greeter` together with noctalia (paired), then smoke-test greeter AND shell |
+| `noctalia` | tag `v5.8.0` | The session shell on yoga — no upstream binary cache without follows, so its own nixpkgs rides along (second nixpkgs eval) | Edit the tag in `flake.nix` (paired with noctalia-greeter — edit both), then `nix flake update noctalia noctalia-greeter` re-locks them, then smoke-test shell AND greeter |
+| `noctalia-greeter` | tag `v1.7.3` | Paired greetd greeter (own bundled wlroots compositor) | Same bump as `noctalia`: edit both tags in `flake.nix`, re-lock both together, then smoke-test greeter AND shell |
 | `spotx-nix` | default-branch pin | Follows our nixpkgs, but its SpotX-Bash patch script must match nixpkgs' spotify version (exact revs live in `flake.lock` — check there, not here) | Only on failure: if `spotify-spotx` fails with `Nixpkgs Spotify X is newer than SpotX-Bash Y` after a nixpkgs bump → `nix flake update spotx-nix` (see Known Gotchas) |
-| `lanzaboote` | tag `v1.2.0` | Owns Secure Boot (lanzaboote-tool runs every boot) — never routine | CI `workflow_dispatch` with `include_lanzaboote: true`, or explicit manual bump + Secure Boot smoke test |
+| `lanzaboote` | tag `v1.2.0` | Owns Secure Boot (lanzaboote-tool runs every boot) — never routine | Edit the tag in `flake.nix` and get it onto main, then CI `workflow_dispatch` with `include_lanzaboote: true` (or `--pin lanzaboote`) re-locks it + Secure Boot smoke test. The toggle alone re-locks the same tag — it cannot advance the release |
 
 **Stock package (no input):** `opencode` — `pkgs.opencode` from the nixpkgs pin (2.3.0 on 26.11; 2.4.4 exists only on nixpkgs-unstable) since 2026-12-10. The former upstream-flake pin (v2.4.1: own nixpkgs-unstable eval, `libstdc++` wrap in `home/opencode.nix`, per-tag build gate over the repeatedly stale vendored node_modules hash — root cause verified 2026-12-04) was retired; history lives in the flake.nix note where the input was. 2.3.0 verified compatible empirically (config parses; session export byte-identical vs 2.4.4 on a copy of the live DB).
 

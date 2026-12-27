@@ -8,10 +8,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    # Hard-pinned to the latest stable tag: lanzaboote owns Secure Boot key
-    # enrollment (lanzaboote-tool runs on every boot), so it never moves via
-    # the routine update sweep — only via the CI workflow_dispatch toggle
-    # include_lanzaboote or an explicit request.
+    # Hard-pinned to a release tag in the URL: lanzaboote owns Secure Boot
+    # key enrollment (lanzaboote-tool runs on every boot), so it never moves
+    # via the routine update sweep. A new release = edit the tag below first;
+    # `nix flake update lanzaboote` and the CI include_lanzaboote toggle
+    # only re-lock the tag that is there — they cannot advance the version.
     lanzaboote = {
       url = "github:nix-community/lanzaboote/v1.2.0";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -65,10 +66,11 @@
     # screen, idle, clipboard, wallpaper, polkit agent) the niri session
     # runs on yoga in place of the retired Hyprland/lucid stack (modules/
     # features/desktop-niri.nix + home/noctalia.nix). Not in nixpkgs →
-    # flake. Pinned
-    # to release tags (stable-tags-only), bump deliberately with
-    # `nix flake update noctalia noctalia-greeter`, then smoke-test shell
-    # AND greeter together. Deliberately NO nixpkgs follows on either input:
+    # flake input. Pinned to release tags in the URLs (stable-tags-only):
+    # bump deliberately by editing BOTH tags below, then
+    # `nix flake update noctalia noctalia-greeter` re-locks them, then
+    # smoke-test shell AND greeter together. Deliberately NO nixpkgs follows
+    # on either input:
     # the upstream docs state a follows disables the binary cache
     # (noctalia.cachix.org, modules/core/nix.nix) and both are built against
     # their own pinned nixpkgs — the price is one extra nixpkgs eval per

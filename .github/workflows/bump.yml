@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       include_lanzaboote:
-        description: "Also update lanzaboote"
+        description: "Also re-lock lanzaboote (same tag — a new release needs the tag edited in flake.nix first)"
         required: false
         default: false
         type: boolean
@@ -51,7 +51,7 @@ jobs:
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.include_lanzaboote }}" == "true" ]]; then
             extra_inputs+=(lanzaboote)
           fi
-          # NOTE: this list is duplicated in scripts/update-safe (--pin allowlist) — change both together.
+          # NOTE: this list is duplicated in scripts/update-safe (--pin usage text) — change both together.
           nix flake update \
             nixpkgs nixos-hardware \
             home-manager sops-nix disko impermanence \
