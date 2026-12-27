@@ -9,6 +9,11 @@
 let
   cfg = config.desktop.noctalia;
 
+  # Main panel — head of desktop.monitors (pinned to eDP-1 by the
+  # assertion in the config block). Lazy: only forced by the assertions
+  # and the settings monitor pins.
+  panel = lib.head config.desktop.monitors;
+
   # Declarative Noctalia config (programs.noctalia.settings) renders as a
   # store-symlinked ~/.config/noctalia/config.toml that the shell never
   # rewrites — GUI edits land in ~/.local/state/noctalia/settings.toml and
@@ -131,7 +136,6 @@ in
     # the editor, not a silent misplacement.
     assertions =
       let
-        panel = lib.head config.desktop.monitors;
         mode = builtins.match "([0-9]+)x([0-9]+)@[0-9.]+" panel.mode;
       in
       lib.optionals (config.desktop.monitors != [ ]) [
@@ -397,6 +401,14 @@ in
           history_retention_hours = 3;
           layer = "overlay";
           max_visible = 2;
+          # Toasts + OSD popups (volume/brightness/…) pinned to the main
+          # panel: upstream `monitors = []` mirrors them on EVERY output.
+          # If none of the listed connectors is connected, both fall back
+          # to all outputs (upstream never-gone-silent semantics).
+          monitors = [ panel.output ];
+        };
+        osd = {
+          monitors = [ panel.output ];
         };
         system.monitor = {
           disk_poll_seconds = 60;
