@@ -448,11 +448,14 @@ in
         scale = "2";
       }
       {
-        # Beihai M27-4K-144-C above the panel, centered (connector name
-        # from niri msg outputs — a cable swap to another port renames
-        # it). Scale 1.5 -> 2560x1440 logical; panel midpoint x=768 minus
+        # Beihai M27-4K-144-C above the panel, centered. Matched by
+        # make/model/serial — the "Make Model Serial" string from
+        # `niri msg outputs` — NOT the connector name: the block follows
+        # the physical monitor across USB-C port swaps (a port change
+        # renamed DP-2 -> DP-1 and detached this block 2026-12-25).
+        # Scale 1.5 -> 2560x1440 logical; panel midpoint x=768 minus
         # the half width 2560/2 = -512; y=-1440 sits it directly above.
-        output = "DP-2";
+        output = "Beihai Century Joint Innovation Technology Co.,Ltd M27-4K-144-C 0000000000000";
         mode = "3840x2160@144";
         position = "-512x-1440";
         scale = "1.5";

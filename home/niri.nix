@@ -58,7 +58,8 @@ let
       # proven): niri 26.04 spells this variable-refresh-rate with an
       # on-demand PROPERTY — a bare `vrr on` node is rejected by the
       # output node; on-demand=false = always on, absent = off. Externals
-      # keep the session-scoped toggle: niri msg output DP-2 vrr on.
+      # keep the session-scoped toggle: niri msg output <monitor> vrr on
+      # (externals are matched by make/model/serial, see hosts/yoga).
       vrrLine = if isPanel then "    variable-refresh-rate on-demand=false\n" else "";
       # Brief in-file pointer; the full lore lives in this source.
       comment =
