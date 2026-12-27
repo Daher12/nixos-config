@@ -40,5 +40,6 @@ buildNpmPackage {
     license = lib.licenses.mit;
     mainProgram = "mikromcp";
     platforms = lib.platforms.linux;
+    sourceProvenance = [ lib.sourceTypes.binaryBytecode ];
   };
 }

@@ -28,11 +28,11 @@ appimageTools.wrapType2 {
   '';
 
   meta = {
-    description = "ZCode is next-gen vibe coding for complex goals — with multiple agents and control from anywhere";
+    description = "Agentic coding desktop app from Z.ai";
     homepage = "https://zcode.z.ai/en";
     license = lib.licenses.unfree;
     mainProgram = "zcode";
-    platforms = lib.platforms.linux;
+    platforms = [ "x86_64-linux" ];
     maintainers = [ ];
   };
 }
