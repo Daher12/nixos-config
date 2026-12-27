@@ -24,7 +24,7 @@ writeShellApplication {
         # Builtin-only (no cat forks): bash $(<) reads the sysfs files.
         case "$type" in
           Mains | USB*)
-            if [ "$online" = "1" ]; then
+            if [[ $online == [12] ]]; then
               exit 0
             fi
             ;;
