@@ -195,7 +195,6 @@ Host-specific home additions go in `hosts/<name>/home.nix`.
 
 | File | Package | Notes |
 |------|---------|-------|
-| `colloid-gtk-theme.nix` | Colloid GTK | Git main for GNOME 50 support; nixpkgs version outdated |
 | `fluent-icon-theme.nix` | Fluent icons | Git main; nixpkgs version outdated |
 | `zcode.nix` | ZCode | AppImage wrapper via `appimageTools.wrapType2`, pinned release |
 | `mikromcp.nix` | MikroMCP | Fixed nix package for the MikroTik MCP server (no npx/network at runtime) |

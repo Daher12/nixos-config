@@ -109,9 +109,10 @@
 
       # Overlays shared between the local pkgs (for formatter/checks) and NixOS modules
       colloidFluentOverlays = [
-        (final: _prev: {
-          colloid-gtk-theme = final.callPackage ./pkgs/colloid-gtk-theme.nix { };
-          fluent-icon-theme = final.callPackage ./pkgs/fluent-icon-theme.nix { };
+        (final: prev: {
+          fluent-icon-theme = prev.callPackage ./pkgs/fluent-icon-theme.nix {
+            inherit (prev) fluent-icon-theme;
+          };
           zcode = final.callPackage ./pkgs/zcode.nix { };
           mikromcp = final.callPackage ./pkgs/mikromcp.nix { };
           is-on-ac = final.callPackage ./pkgs/is-on-ac.nix { };
