@@ -10,7 +10,7 @@
 
 **A single flake, three machines, zero snowflakes.**
 
-[![NixOS 26.05](https://img.shields.io/badge/NixOS-26.05-5277C3?style=for-the-badge&logo=nixos&logoColor=white)](https://nixos.org)
+[![NixOS 26.11](https://img.shields.io/badge/NixOS-26.11-5277C3?style=for-the-badge&logo=nixos&logoColor=white)](https://nixos.org)
 [![Lix](https://img.shields.io/badge/Lix-unpinned_latest-7E3FF2?style=for-the-badge)](https://lix.systems)
 [![Flakes](https://img.shields.io/badge/Flakes-Enabled-41BAC1?style=for-the-badge)](https://nix.wiki/wiki/Flakes)
 [![Home Manager](https://img.shields.io/badge/Home--Manager-Integrated-5277C3?style=for-the-badge)](https://github.com/nix-community/home-manager)

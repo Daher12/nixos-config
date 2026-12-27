@@ -2,7 +2,7 @@
 
 This is the single-stop reference for understanding this NixOS configuration repository.
 
-**Last updated:** 2026-12-19 | **NixOS version:** 26.05 "Yarara" | **Flake-based:** Yes
+**Last updated:** 2026-12-28 | **NixOS version:** 26.11 "Zokor" | **Flake-based:** Yes
 
 ---
 
