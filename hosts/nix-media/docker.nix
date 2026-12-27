@@ -267,7 +267,8 @@ in
             # flag; runc ≥ 1.3.2 (docker 29, live-verified 2026-12-22)
             # converts shares via the new quadratic formula
             # w = 10^(L²/612 + 125L/612 − 7/34), L = log2(shares), rounded:
-            # 17616 shares → cpu.weight 1000 — exactly what CPUWeight=1000
+            # 17616 shares → cpu.weight 1001 live (formula predicts 1000.05;
+            # runc rounds up) — exactly what CPUWeight=1000
             # meant (the classic 1+(s−2)·9999/262142 mapping gave 1393 here —
             # measured before this correction). The other containers stay
             # unflagged: under this formula 1024 shares maps to exactly the
