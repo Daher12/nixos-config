@@ -161,17 +161,29 @@ in
 
             state=$($virsh domstate "${guest.name}" 2>/dev/null | ${pkgs.coreutils}/bin/tr -d '[:space:]')
 
+            # Each non-running branch must succeed before the viewer opens. A
+            # failed start used to fall through to virt-viewer, which only said
+            # "Virtual machine … is not running" and hid the real libvirt
+            # error (2026-12-27).
             case "$state" in
               running) ;;
               paused)
-                $virsh resume "${guest.name}"
+                $virsh resume "${guest.name}" || exit 1
                 ;;
               pmsuspended)
-                $virsh dompmwakeup "${guest.name}"
+                $virsh dompmwakeup "${guest.name}" || exit 1
                 ;;
               *)
                 echo "Starting ${guest.name}..."
-                $virsh start "${guest.name}"
+                if ! err=$($virsh start "${guest.name}" 2>&1); then
+                  echo "$err" >&2
+                  # No terminal when started from the desktop icon: surface the
+                  # error as a notification as well.
+                  ${pkgs.libnotify}/bin/notify-send -u critical \
+                    "Could not start ${guest.name}" "$err" 2>/dev/null || true
+                  exit 1
+                fi
+                echo "$err"
                 ;;
             esac
 
