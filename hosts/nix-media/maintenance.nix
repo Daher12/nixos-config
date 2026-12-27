@@ -5,11 +5,26 @@
 }:
 
 {
+  # nixos-upgrade evaluates the user-owned clone as root (git+file below).
+  # Root's git refuses a repo owned by another account ("dubious ownership")
+  # unless it is listed in safe.directory, and NixOS writes /etc/gitconfig
+  # only under programs.git.enable. This scopes what root trusts to that one
+  # directory (${mainUser} is already root-equivalent via the docker group).
+  programs.git = {
+    enable = true;
+    config.safe.directory = [ "/home/${mainUser}/nixos-config" ];
+  };
+
   system.autoUpgrade = {
     enable = true;
     dates = "05:00";
     operation = "boot";
-    flake = "path:/home/${mainUser}/nixos-config#nix-media";
+    # git+file (not path:) so the build is the clone's committed HEAD and
+    # carries its revision: a path: input has none, so
+    # system.configurationRevision (lib/mkHost.nix) evaluated to null and
+    # `nixos-version --configuration-revision` answered "unknown" for every
+    # auto-upgrade. Untracked files are not part of the build.
+    flake = "git+file:///home/${mainUser}/nixos-config#nix-media";
     randomizedDelaySec = "45min";
     flags = [ "-L" ];
   };
@@ -18,13 +33,15 @@
     services = {
       nixos-upgrade = {
         # The upstream nixos-upgrade script performs NO git operations: with
-        # a path:/ flake it rebuilds whatever the local clone contains, so
-        # without this pull the daily 05:00 run re-stages a static tree
-        # forever and the CI's weekly lock bump never reaches this host
-        # (verified against the nixpkgs auto-upgrade module 2026-10-19).
-        # Runs as ${mainUser} because the clone is user-owned (root git gets
-        # the dubious-ownership refusal; runuser -u flips the euid so the
-        # safe.directory check passes). --ff-only aborts on a diverged clone
+        # a git+file: flake it builds the clone's committed HEAD, so without
+        # this pull the daily 05:00 run re-stages a static tree forever and
+        # the CI's weekly lock bump never reaches this host (verified against
+        # the nixpkgs auto-upgrade module 2026-10-19; re-verified on 26.11,
+        # 2026-12-27).
+        # Runs as ${mainUser} so the pull writes as the clone's owner — work
+        # tree and .git stay user-owned (root's own git access to the clone
+        # is covered by programs.git.config.safe.directory above).
+        # --ff-only aborts on a diverged clone
         # instead of merging, and GIT_TERMINAL_PROMPT=0 makes any credential
         # need a hard failure — a stuck unit would block the reboot chain.
         # Any pull failure fails the unit → hourly restart + ntfy push

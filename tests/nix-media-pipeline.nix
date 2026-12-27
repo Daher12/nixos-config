@@ -220,6 +220,12 @@ in
           " && git -c user.email=t@test -c user.name=t commit --allow-empty -m 'fleet update' -q && git push -q origin main",
           "chown -R dk:users /home/dk/nixos-config",
       )
+      # Root's git must enter the dk-owned clone with NO per-command
+      # -c safe.directory: nixos-upgrade's git+file fetch runs as root and
+      # cannot inject the flag, so the exception has to come from
+      # /etc/gitconfig (programs.git.config.safe.directory in maintenance.nix).
+      # The real fetch is not exercised here (nixos-rebuild is the shim).
+      server.succeed("git -C /home/dk/nixos-config rev-parse HEAD")
       head_before = server.succeed("git -c safe.directory=/home/dk/nixos-config -C /home/dk/nixos-config rev-parse HEAD").strip()
 
       server.succeed("rm -f /run/upgrade-test/rebuild-calls")
@@ -238,7 +244,7 @@ in
       assert "fleet update" in pulls, "expected commit not pulled"
 
       calls = server.succeed("cat /run/upgrade-test/rebuild-calls")
-      assert "boot" in calls and "--flake path:/home/dk/nixos-config#nix-media" in calls, \
+      assert "boot" in calls and "--flake git+file:///home/dk/nixos-config#nix-media" in calls, \
           f"rebuild shim saw wrong argv: {calls!r}"
       staged = server.succeed("readlink -f /nix/var/nix/profiles/system").strip()
       current = server.succeed("readlink -f /run/current-system").strip()
