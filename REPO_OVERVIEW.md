@@ -188,6 +188,7 @@ Host-specific home additions go in `hosts/<name>/home.nix`.
 
 - **`ci.yml` — push/PR gate (since 2026-10-19):** `nix flake check` (statix, deadnix, nixfmt) + dry-run build of every host except `yoga-gnome` (same machine; covered weekly by bump.yml). Both steps run via `scripts/test-suite fast`, the same runner agents use locally (since 2026-11-26).
 - **`bump.yml` — weekly input bump:** Trigger: weekly cron (Saturday 02:00 UTC — nix-media's autoUpgrade pulls it at 05:00 Europe/Berlin and stages it for the Sunday reboot; the laptops update manually via `update-safe`) + manual dispatch. Actions: Update safe flake inputs → verify via `scripts/test-suite fast` (flake check + dry-run build of every host incl. `yoga-gnome`) → build the nix-media toplevel (its autoUpgrade applies unattended, so evaluation alone is not enough) → auto-commit of `flake.lock` (message carries `[skip ci]` so the push gate doesn't re-run the identical verification; `cancel-in-progress` off — the cron must never kill a long manual `include_lanzaboote` run). Formatting is NOT auto-applied: `nixfmt --check` in `nix flake check` fails the run on style drift, fixed by hand.
+- **`.github/dependabot.yml` — action pin maintenance (since 2026-12-28):** monthly grouped PRs keeping the SHA pins + version comments in the three workflows current.
 
 ---
 

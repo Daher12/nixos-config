@@ -1,0 +1,12 @@
+# Keeps the SHA-pinned actions in .github/workflows current — the pin and its
+# version comment are updated together. Grouped so all actions arrive as one
+# PR instead of three separate ones.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
