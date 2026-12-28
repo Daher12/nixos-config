@@ -8,9 +8,8 @@ concurrency:
 
 on:
   schedule:
-    # Weekly Saturday 02:00 UTC: the bump lands a full day before the
-    # Sunday nix-media reboot, and the hosts' 05:00 Europe/Berlin daily
-    # auto-upgrades burn in the bumped closure on the daily drivers first.
+    # Saturday 02:00 UTC: nix-media pulls and stages it at 05:00 Europe/Berlin
+    # and boots it on Sunday. Laptops only update manually (update-safe).
     - cron: "0 2 * * 6"
   workflow_dispatch:
     inputs:
@@ -59,11 +58,6 @@ jobs:
             "${extra_inputs[@]}"
           echo "nixpkgs_rev=$(nix flake metadata --json | jq -r '.locks.nodes.nixpkgs.locked.rev[0:7]')" >> "$GITHUB_OUTPUT"
 
-      # Format BEFORE verifying: the tree that gets checked (and committed)
-      # is the formatted one, not a variant that was never evaluated.
-      - name: Format Nix code
-        run: nix fmt -- $(find . -name '*.nix' -type f)
-
       - name: Verify configurations
         shell: bash
         run: |
@@ -74,10 +68,14 @@ jobs:
           scripts/test-suite fast \
             $(nix eval --json '.#nixosConfigurations' --apply 'builtins.attrNames' | jq -r '.[]')
 
+      # nix-media applies the bump unattended: build it, don't only evaluate it.
+      - name: Build nix-media
+        run: nix build .#nixosConfigurations.nix-media.config.system.build.toplevel --no-link -L
+
       - name: Commit changes
         uses: stefanzweifel/git-auto-commit-action@ba8f12b1ba51822476f48735ae8e6308bd9f8be6 # v7.3.1
         with:
           commit_message: |
-            chore(flake): update inputs & format [skip ci]
+            chore(flake): update inputs [skip ci]
             nixpkgs: ${{ steps.update.outputs.nixpkgs_rev }}
-          file_pattern: flake.lock **/*.nix
+          file_pattern: flake.lock
