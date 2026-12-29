@@ -33,6 +33,14 @@ Credentials:
   <backup>/sops/key.txt or freshly generated (fix steps printed if the
   identity is not yet a recipient of the pinned secrets yaml).
 
+  Backup (optional; mount it outside /mnt - disko hides everything below /mnt):
+    ssh/ssh_host_*        SSH host keys (yoga: this is also the sops identity)
+    system/machine-id     stable machine identity
+    sops/key.txt          sops age identity (method=age hosts)
+    sbctl/                copy of /var/lib/sbctl (Secure Boot keystore)
+    user_ssh/ gnupg/      the user's ~/.ssh and ~/.gnupg
+    user_age/keys.txt     the user's sops age key (~/.config/sops/age/keys.txt)
+
 Examples:
   $0 yoga
   $0 nix-media
@@ -169,6 +177,34 @@ if [[ "$USE_BACKUP" -eq 1 ]]; then
   else
     echo "WARNING: system/machine-id not found - new ID generated on first boot."
   fi
+fi
+
+# --- Secure Boot keystore (sourced BEFORE the wipe) ---
+# The keystore has to exist before nixos-install (see the block after the @blank
+# snapshot). Sourcing it can fail - no keys in the backup, sbctl refusing, an odd
+# layout - so it happens here, where a failure costs nothing: the disk is still
+# intact and the backup is where it is.
+SBCTL_SRC=""
+if [[ $HAS_SECUREBOOT -eq 1 ]]; then
+  if [[ "$USE_BACKUP" -eq 1 && -d "$BACKUP_PATH/sbctl/keys" ]]; then
+    info "Secure Boot: using the keystore from the backup"
+    SBCTL_SRC="$BACKUP_PATH/sbctl"
+  else
+    info "Secure Boot: no keystore in the backup - generating a fresh one"
+    # create-keys writes this (running) system's /var/lib/sbctl: fine on the
+    # amnesic installer ISO, never silently onto an installed system.
+    [[ ! -e /var/lib/sbctl/keys ]] \
+      || die "This system already has a keystore in /var/lib/sbctl - to reuse it copy /var/lib/sbctl to <backup>/sbctl; otherwise run from the installer ISO"
+    nix shell nixpkgs#sbctl --command sbctl create-keys || die "sbctl create-keys failed"
+    SBCTL_SRC=/var/lib/sbctl
+  fi
+  # The pinned lanzaboote signs with exactly these two files
+  # (modules/features/secureboot.nix). Checking here turns a wrong layout into a
+  # clear stop before the disk is destroyed.
+  for f in keys/db/db.key keys/db/db.pem; do
+    [[ -f "$SBCTL_SRC/$f" ]] \
+      || die "Secure Boot keystore has no $f - not the layout the pinned lanzaboote signs with"
+  done
 fi
 
 # --- Confirmation ---
@@ -353,6 +389,28 @@ if [[ $HAS_SOPS -eq 1 ]]; then
   fi
 fi
 
+# --- Secure Boot keystore into the target ---
+# Must run AFTER the @blank snapshot so the root template stays empty.
+
+if [[ $HAS_SECUREBOOT -eq 1 ]]; then
+  # secureboot.nix bind-mounts this over /var/lib/sbctl at boot, so the installed
+  # system keeps signing with the same keys. 0700 because impermanence applies
+  # that mode only when it creates the dir.
+  SBCTL_STORE="$PERSIST_SYSTEM/var/lib/sbctl"
+  mkdir -p "$SBCTL_STORE"
+  cp -a "$SBCTL_SRC/." "$SBCTL_STORE/"
+  chown -R 0:0 "$SBCTL_STORE"
+  chmod 700 "$SBCTL_STORE"
+  find "$SBCTL_STORE" -name '*.key' -type f -exec chmod 600 {} +
+  # The boot-time mount does not exist inside the nixos-install chroot, where
+  # the key path resolves on the volatile root: mount the same directory there.
+  if [[ $HAS_IMPERMANENCE -eq 1 ]]; then
+    mkdir -p /mnt/var/lib/sbctl
+    mount --bind "$SBCTL_STORE" /mnt/var/lib/sbctl \
+      || die "Could not bind-mount the keystore at /mnt/var/lib/sbctl"
+  fi
+fi
+
 # --- State Restoration (User) ---
 
 info "Restoring user data for ${USER_NAME}..."
@@ -480,10 +538,10 @@ echo ""
 
 if [[ $HAS_SECUREBOOT -eq 1 ]]; then
   echo "POST-BOOT: Set up Secure Boot once running:"
-  echo "  1. sudo sbctl create-keys"
+  echo "  1. UEFI firmware -> Secure Boot setup mode (skip 1-2 if these keys are already enrolled;"
+  echo "     if the firmware holds OTHER keys, reset Secure Boot to defaults there first)"
   echo "  2. sudo sbctl enroll-keys --microsoft"
   echo "  3. Reboot -> UEFI firmware -> enable Secure Boot"
-  echo "  4. Rebuild: sudo nixos-rebuild switch --flake .#$FLAKE_TARGET"
 else
   echo "POST-BOOT: Review and rebuild as needed:"
   echo "  sudo nixos-rebuild switch --flake .#$FLAKE_TARGET"

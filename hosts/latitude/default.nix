@@ -41,9 +41,11 @@ in
   # SecureBoot note: it is on via profiles/laptop.nix's mkDefault, and the
   # machine was ADOPTED (not installed from this flake) — confirm once on
   # the box with `sbctl status` that keys exist / are enrolled in
-  # /var/lib/sbctl. Building .#latitude from another machine requires that
-  # machine to have the sbctl keystore (lanzaboote consumes it at build
-  # time).
+  # /var/lib/sbctl. The keystore is NOT read at build time: it is read when a
+  # generation is activated (lanzaboote's lzbt runs in
+  # `switch-to-configuration boot` and at every boot), on the machine being
+  # activated. Building .#latitude anywhere works without it; deploying to
+  # latitude needs it there.
 
   # Declarative SSH trust: yoga's key (fleet access was purely imperative
   # before 2026-10-19 — the repo managed no authorized_keys at all).

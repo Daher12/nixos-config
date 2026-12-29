@@ -234,13 +234,20 @@ shell on every boot.
   time). The installer provisions the sops **identity**: method=ssh (yoga) uses
   the restored SSH host key; method=age (latitude, nix-media) restores
   `<backup>/sops/key.txt` or generates a fresh key at `/var/lib/sops-nix/key.txt`.
+  Full backup layout: `ssh/` (host keys), `system/machine-id`, `sops/key.txt`,
+  `sbctl/` (copy of `/var/lib/sbctl`), `user_ssh/`, `gnupg/`, `user_age/keys.txt`
+  (admin sops key). Mount the backup outside `/mnt` (disko hides `/mnt/*`); on
+  Secure Boot hosts the installer restores or creates the keystore BEFORE the
+  wipe (a missing or odd keystore stops the run before any disk is destroyed),
+  then copies it into the target and bind-mounts it where the install chroot
+  looks, because lanzaboote signs during `nixos-install`.
   It then cross-checks the identity's derived age pubkey against the pinned
   yaml's `.sops.age` recipients and, on mismatch, prints the runbook fix steps
   (fresh keys are never recipients yet — expected on first enrolment).
 - **Persist paths**: `/persist` in fileSystems → state restored to `/mnt/persist/system`, else `/mnt`
 - **User uid/gid**: evaluated from the pinned config (`users.users.<user>.uid`, `.group`, `users.groups.<group>.gid`) — nix-media pins dk to 1001/982 (NFS anon mapping). When the group gid is unpinned (yoga/latitude — allocated at first boot), only the uid is chowned and the backup's group ownership survives
 
-Flow: clone (pinned commit) → eval features → (optional Disko) → (optional @blank) → state restoration (SSH host keys, machine-id, sops identity, user data) → `nixos-install` → verification (bootloader; sops identity/recipient status — accounts lock at first boot if the identity chain is broken; GDM autologin still grants the desktop, sudo does not work until fixed)
+Flow: clone (pinned commit) → eval features → (optional Disko) → (optional @blank) → state restoration (SSH host keys, machine-id, sops identity, Secure Boot keystore, user data) → `nixos-install` → verification (bootloader; sops identity/recipient status — accounts lock at first boot if the identity chain is broken; GDM autologin still grants the desktop, sudo does not work until fixed)
 
 ### `update-safe` — Safe Update Pipeline
 
