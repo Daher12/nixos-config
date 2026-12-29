@@ -28,11 +28,12 @@ usage() {
   cat <<EOF
 Usage:
   sudo scripts/power-probe idle [SECONDS]                                  # default 120
-  sudo scripts/power-probe load [SECONDS] [--ryzenadj "<ryzenadj args>"]   # default 300
+  sudo scripts/power-probe load [SECONDS] [--warmup SECONDS] [--ryzenadj "<ryzenadj args>"]
 
 idle  — system idle: turbostat summary + battery watts + Tctl + fan.
 load  — all-core stress-ng (matrixprod) while sampling; --ryzenadj applies
         custom limits for the run (watchdog timer paused, restored after).
+        --warmup SECONDS (default 60) stays out of the averages (burst phase).
 EOF
 }
 
@@ -110,11 +111,14 @@ need_turbostat() {
 
 # Summarize a `turbostat --Summary` capture: first line names the columns,
 # every following line is one interval. Averages/max for the decision columns.
+# Optional second argument: number of leading data rows left out (the burst
+# phase at the start of a load run is not sustained load).
 summarize_turbostat() {
-  local log=$1
-  awk '
+  local log=$1 skip=${2:-0}
+  awk -v skip="$skip" '
     NR == 1 { for (i = 1; i <= NF; i++) col[$i] = i; next }
     $1 ~ /^$/ { next }
+    skip > 0 { skip--; warm++; next }
     {
       n++
       if ("PkgWatt" in col) { v = $col["PkgWatt"] + 0; sw += v; if (v > mxw) mxw = v }
@@ -125,13 +129,23 @@ summarize_turbostat() {
     }
     END {
       if (!n) { print "  (no data rows — see raw log)"; exit }
-      printf "  intervals=%d  PkgWatt avg %.2f / max %.2f W", n, sw / n, mxw
+      printf "  intervals=%d%s  PkgWatt avg %.2f / max %.2f W", n, (warm ? sprintf(" (+%d warm-up skipped)", warm) : ""), sw / n, mxw
       if ("GFXWatt" in col) printf "  GFXWatt avg %.2f W", sg / n
       if ("PkgTmp" in col)  printf "  PkgTmp max %.0f C", mxt
       if ("Bzy_MHz" in col) printf "  Bzy_MHz avg %.0f", sb / n
       if ("Busy%" in col)   printf "  Busy%% avg %.1f", sbu / n
       printf "\n"
     }' "$log"
+}
+
+# Print the summary and surface turbostat's stderr instead of discarding it (a
+# failed run used to show up only as "no data rows").
+report_turbostat() { # report_turbostat <log> [skip]
+  summarize_turbostat "$@"
+  if [[ -s "$1.err" ]]; then
+    info "turbostat stderr (last 5 lines of $1.err):"
+    tail -n 5 "$1.err" | sed 's/^/  /'
+  fi
 }
 
 # --- modes -------------------------------------------------------------------
@@ -152,16 +166,17 @@ cmd_idle() {
   log=$(mktemp /tmp/power-probe-idle-turbostat.XXXXXX)
 
   info "keep the machine idle (screen state unchanged) for ≈${secs}s…"
-  turbostat --Summary --interval "$INTERVAL" --num_iterations "$iters" >"$log" 2>/dev/null || true
+  turbostat --Summary --interval "$INTERVAL" --num_iterations "$iters" >"$log" 2>"$log.err" || true
 
   info "point readings: battery $(uw_to_w "$(battery_uw)") W ($(battery_status)) | Tctl $(tctl_c) C | fan $(fan_rpm) rpm"
   info "turbostat summary:"
-  summarize_turbostat "$log"
+  report_turbostat "$log"
   info "raw turbostat log: $log"
 }
 
 cmd_load() {
   local ryzenadj_args=""
+  local warmup_secs=60
   local pos=()
   while (($#)); do
     case $1 in
@@ -169,6 +184,11 @@ cmd_load() {
         shift
         [ $# -gt 0 ] || die "--ryzenadj needs an argument string"
         ryzenadj_args=$1
+        ;;
+      --warmup)
+        shift
+        [ $# -gt 0 ] || die "--warmup needs a number of seconds"
+        warmup_secs=$1
         ;;
       *) pos+=("$1") ;;
     esac
@@ -179,6 +199,12 @@ cmd_load() {
   local workers=${pos[1]:-$(nproc)}
   local iters=$((secs / INTERVAL))
   ((iters >= 2)) || iters=2
+
+  # Leading seconds left out of the averages (burst/ramp-up phase). Clamped so
+  # at least three intervals still count, also for short runs.
+  [[ "$warmup_secs" =~ ^[0-9]+$ ]] || die "--warmup needs a whole number of seconds, got '$warmup_secs'"
+  local warmup_iters=$((warmup_secs / INTERVAL))
+  ((warmup_iters <= iters - 3)) || warmup_iters=$((iters > 3 ? iters - 3 : 0))
 
   need_turbostat load "$secs"
   command -v stress-ng >/dev/null || die "stress-ng not in PATH — run:
@@ -215,11 +241,16 @@ cmd_load() {
   tlog=$(mktemp /tmp/power-probe-load-turbostat.XXXXXX)
   slog=$(mktemp /tmp/power-probe-load-stress.XXXXXX)
 
-  info "load: stress-ng --cpu $workers (matrixprod) for ${secs}s, turbostat every ${INTERVAL}s"
+  info "load: stress-ng --cpu $workers (matrixprod) for ${secs}s, turbostat every ${INTERVAL}s, averages skip the first $((warmup_iters * INTERVAL))s"
   if ac_online; then
     info "AC online: the 'batt' column is CHARGE power (tapers as the cell fills) — judge the run by the PkgWatt summary"
   fi
-  turbostat --Summary --interval "$INTERVAL" --num_iterations "$iters" >"$tlog" 2>/dev/null &
+  # The udev power_supply rule (modules/hardware/ryzen-tdp.nix) restarts
+  # ryzen-tdp-control.service on every AC plug/unplug, which reapplies the
+  # profile limits and silently overwrites --ryzenadj. Watch for it.
+  local ac0=0 ac_now=0 ac_flipped_at=""
+  ac_online && ac0=1
+  turbostat --Summary --interval "$INTERVAL" --num_iterations "$iters" >"$tlog" 2>"$tlog.err" &
   local ts_pid=$!
   # No --quiet: it suppresses the metrics summary too, and the throughput
   # numbers are the whole point of load mode (both 2026-11-25 runs logged
@@ -231,6 +262,11 @@ cmd_load() {
   while ((elapsed < secs)) && kill -0 "$stress_pid" 2>/dev/null; do
     sleep "$INTERVAL"
     elapsed=$((elapsed + INTERVAL))
+    ac_now=0; ac_online && ac_now=1
+    if [[ -z "$ac_flipped_at" && "$ac_now" != "$ac0" ]]; then
+      ac_flipped_at=$elapsed
+      info "WARNING: AC state changed at t=${elapsed}s${ryzenadj_args:+ - the udev power_supply rule restarted ryzen-tdp-control and OVERWROTE the --ryzenadj limits}; numbers before and after this point are not comparable"
+    fi
     printf '  t=%3ds  batt %s W (%s)  Tctl %s C  fan %s rpm\n' \
       "$elapsed" \
       "$(uw_to_w "$(battery_uw)")" \
@@ -242,11 +278,15 @@ cmd_load() {
   wait "$stress_pid" || true
   wait "$ts_pid" || true
 
+  if [[ -n "$ac_flipped_at" ]]; then
+    info "WARNING: run is INVALID for before/after comparison - AC state changed at t=${ac_flipped_at}s"
+  fi
+
   info "stress-ng metrics (throughput = 'bogo ops/s' real-time column):"
   grep -aE "cpu|bogo|pass" "$slog" | tail -n 6 || true
   info "full stress-ng log: $slog"
   info "turbostat summary:"
-  summarize_turbostat "$tlog"
+  report_turbostat "$tlog" "$warmup_iters"
   info "raw logs: $tlog / $slog"
 }
 
