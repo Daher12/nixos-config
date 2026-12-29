@@ -13,7 +13,7 @@
 #   S="${X%/*/*}/bin/yoga-wifi-resume-heal-start"
 #   tests/yoga-wifi-heal-harness.sh "$S" <case>
 #
-# usage: yoga-wifi-heal-harness.sh <unit-script> <case>   case: C1..C6, expected:
+# usage: yoga-wifi-heal-harness.sh <unit-script> <case>   case: C1..C7, expected:
 #   case  exit  radio     key output
 #   C1    0     enabled   wifi connected after resume wait, no heal needed
 #   C2    0     enabled   reconnected after radio cycle
@@ -28,6 +28,8 @@
 #                         -r iwlmvm, -r iwlwifi, iwlwifi
 #   C6    0     enabled   one "back on failed" warn, then "association problem,
 #                         no reload"
+#   C7    0     enabled   "wifi radio or networking disabled by user - not healing";
+#                         nmcli log EMPTY (the gate reads the state file, not nmcli)
 # Regression = the pre-fix bug signature: any case exiting 1, or C4/C6 ending
 # with the radio disabled (script died under `set -e` between off and on).
 set -u
@@ -50,6 +52,8 @@ case "$C" in
   C4) export HEAL_FAIL_OFF=1 HEAL_CONNECT_AFTER=1 ;;
   C5) export HEAL_DEAF=1 HEAL_CONNECT_AFTER=2 ;;
   C6) export HEAL_FAIL_ON=1 ;;
+  C7) export HEAL_NMSTATE="$T/nmstate"
+      printf '[main]\nWirelessEnabled=false\n' > "$T/nmstate" ;;
   *) echo "unknown case $C" >&2; exit 99 ;;
 esac
 cat > "$T/bin/nmcli" <<EOF

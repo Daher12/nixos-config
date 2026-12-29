@@ -436,6 +436,18 @@
         # False = the wall clock jumped past the asked time: this unit was
         # frozen through a suspend/hibernate and everything it would judge
         # on the pre-sleep path is stale.
+        # A radio the USER switched off stays off (2026-12-29): NM records
+        # the software radio state it was given over D-Bus/nmcli in its
+        # state file (persisted: /var/lib/NetworkManager), and nothing
+        # else writes WirelessEnabled there — an rfkill/EC wedge leaves
+        # it true. Without this gate an off radio read as "not connected"
+        # after every resume and the heal switched it back on.
+        # HEAL_NMSTATE is for the stub harness only (like HEAL_MODPROBE).
+        nmstate=''${HEAL_NMSTATE:-/var/lib/NetworkManager/NetworkManager.state}
+        if grep -qxE 'WirelessEnabled=false|NetworkingEnabled=false' "$nmstate" 2>/dev/null; then
+          echo "wifi radio or networking disabled by user - not healing"
+          exit 0
+        fi
         nap() {
           local t0
           t0=$(date +%s)
