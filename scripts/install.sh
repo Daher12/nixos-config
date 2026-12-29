@@ -266,6 +266,8 @@ if [[ $HAS_IMPERMANENCE -eq 1 ]]; then
     # Find the device mounted at /mnt (or the first btrfs partition)
     BTRFS_DEVICE=$(findmnt -n -o SOURCE /mnt 2>/dev/null | head -1) \
       || die "Could not determine Btrfs device for /mnt"
+    # findmnt prints "/dev/x[/@subvol]" for subvolume mounts; mount(8) wants the bare device
+    BTRFS_DEVICE="${BTRFS_DEVICE%%\[*}"
   fi
   info "Using Btrfs device: $BTRFS_DEVICE"
 
