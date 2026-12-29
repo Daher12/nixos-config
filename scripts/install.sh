@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-umask 077
+# NOT 077: this umask is inherited by disko, by the @blank root-skeleton mkdir
+# below and by nixos-install's activation. 077 left /etc and /home at 0700 in
+# the template that becomes / on every boot (nothing repairs them at boot).
+# Secrets get explicit modes instead (install -m / chmod below).
+umask 022
 
 # --- Usage ---
 
@@ -233,6 +237,8 @@ if [[ $HAS_IMPERMANENCE -eq 1 ]]; then
   # and /mnt/persist are separate mounts and would otherwise hit @nix/@persist.
   mkdir -p /tmp/btrfs-top/@/{nix,persist,boot,home,etc,tmp,var/log,var/lib,var/lib/sops-nix,var/lib/sbctl}
   chmod 1777 /tmp/btrfs-top/@/tmp
+  # 0755 by default again - only the two key dirs in the template stay root-only.
+  chmod 700 /tmp/btrfs-top/@/var/lib/{sops-nix,sbctl}
 
   if btrfs subvolume show /tmp/btrfs-top/@blank >/dev/null 2>&1; then
     btrfs subvolume delete /tmp/btrfs-top/@blank \
@@ -312,10 +318,14 @@ if [[ $HAS_SOPS -eq 1 ]]; then
     if [[ "$USE_BACKUP" -eq 1 ]] && [[ -f "$BACKUP_PATH/sops/key.txt" ]]; then
       info "Restoring sops age key from backup..."
       install -D -m 600 -o 0 -g 0 "$BACKUP_PATH/sops/key.txt" "$KEY_TARGET"
+      # install -D creates the parent dir 0755; keep the key dir root-only like
+      # the fresh-key path below.
+      chmod 700 "$(dirname "$KEY_TARGET")"
     fi
     if [[ ! -f "$KEY_TARGET" ]]; then
       info "No sops age key available - generating a fresh identity..."
       mkdir -p "$(dirname "$KEY_TARGET")"
+      chmod 700 "$(dirname "$KEY_TARGET")"
       nix shell nixpkgs#age --command age-keygen -o "$KEY_TARGET" >/dev/null 2>&1 \
         || die "age-keygen failed"
       chmod 600 "$KEY_TARGET"
@@ -349,7 +359,9 @@ else
   USER_HOME="/mnt/home/$USER_NAME"
 fi
 
-mkdir -p "$USER_HOME"/{.ssh,.gnupg,nixos-config,Documents,Downloads}
+# Home and the two secret dirs keep 0700, the mode umask 077 used to give them.
+install -d -m 700 "$USER_HOME" "$USER_HOME"/{.ssh,.gnupg}
+mkdir -p "$USER_HOME"/{nixos-config,Documents,Downloads}
 
 if [[ "$USE_BACKUP" -eq 1 ]]; then
   [[ -d "$BACKUP_PATH/user_ssh" ]] && cp -a "$BACKUP_PATH/user_ssh/." "$USER_HOME/.ssh/"
