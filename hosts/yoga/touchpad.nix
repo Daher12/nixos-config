@@ -67,6 +67,11 @@ let
         only_capture=0
         [ "''${1:-}" = "--no-reset" ] && only_capture=1
 
+        # The capture ROOT must be traversable for the invoking user:
+        # umask 027 would create it root:root 0750 (unreadable captures).
+        # The per-run directory keeps the umask defaults and is handed
+        # over on exit, below.
+        install -d -m 0755 "''${TOUCHPAD_CAPTURE_DIR:-/var/log/touchpad}" || exit 1
         out=''${TOUCHPAD_CAPTURE_DIR:-/var/log/touchpad}/$(date +%Y%m%d-%H%M%S)
         mkdir -p "$out" || exit 1
         echo "capture dir: $out"
@@ -79,9 +84,11 @@ let
         echo "nodes: touch=$touch_ev kb=$kb_ev irq=$irq_line" | tee "$out/nodes.txt"
 
         # When invoked via sudo, hand the capture to the invoking user so
-        # later analysis needs no root.
+        # later analysis needs no root. On EXIT, not here: files keep
+        # landing until the last line (records, irq-after), and anything
+        # created after a chown is root:root again under umask 027.
         if [ -n "''${SUDO_UID:-}" ]; then
-          chown -R "''${SUDO_UID}:''${SUDO_GID:-$''${SUDO_UID}}" "$out"
+          trap 'chown -R "''${SUDO_UID}:''${SUDO_GID:-''${SUDO_UID}}" "$out"' EXIT
         fi
 
         # Pre-state snapshot: pad IRQ counters, system pressure, full device
