@@ -153,6 +153,8 @@
           "echo 1 > /sys/class/power_supply/AC/online && echo USB > /sys/class/power_supply/AC/type && is-on-ac",
           # USB_PD type online -> AC (USB-C chargers report USB_PD/USB_C, not "USB")
           "echo 1 > /sys/class/power_supply/AC/online && echo USB_PD > /sys/class/power_supply/AC/type && is-on-ac",
+          # online=2 (programmable USB PD supplies) -> AC as well, not just 1
+          "echo 2 > /sys/class/power_supply/AC/online && echo USB_PD > /sys/class/power_supply/AC/type && is-on-ac",
           "umount /sys/class/power_supply",
       )
       print("is-on-ac probe matrix: OK")
