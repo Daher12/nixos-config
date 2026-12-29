@@ -286,9 +286,13 @@ case "$1:${SYSTEMD_SLEEP_ACTION:-}" in
     # the closed lid right after a resume whose way into sleep was
     # slow (see RETRY LOOP above). Hence the inhibitor and the retry
     # loop: the `handle-lid-switch` block lock keeps logind from
-    # racing a concurrent suspend against the image write (logind
-    # honours it on the post-resume recheck too), and every refusal
-    # is simply asked again.
+    # re-suspending the machine WHILE THE LOOP IS STILL ASKING, and
+    # every refusal is simply asked again. Scope (corrected
+    # 2026-12-29): `systemctl hibernate` is asynchronous — it returns
+    # once the request is enqueued (systemctl(1)) — so the lock dies
+    # with this unit the moment an ask is accepted; it does NOT cover
+    # the image write or the resume. That window needs no lock: logind
+    # itself refuses a suspend while the hibernate job is in progress.
     if [ ! -r "$DECISION_FILE" ] || [ "$(cat "$DECISION_FILE" 2>/dev/null)" != "hibernate" ]; then
       log "deferred hibernate without hook marker - ignoring"
       exit 0
