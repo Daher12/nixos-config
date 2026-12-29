@@ -704,14 +704,18 @@
     # sshd hardening via core.openssh (PasswordAuthentication=no,
     # PermitRootLogin=no, UseDns=no).
 
-    # Generic ADB/fastboot rule for the adbusers group (see the users
-    # block above): match the Android debug interface (class ff,
-    # subclass 42, proto 01, exposed by udev's usb_id as
-    # ID_USB_INTERFACES) — covers adb AND fastboot for any vendor, no
-    # vendor-ID list to maintain. TAG+=uaccess additionally ACLs the
-    # node for the seated user.
+    # ADB rule for the adbusers group (see the users block above): match
+    # the Android debug interface (class ff, subclass 42, proto 01,
+    # exposed by udev's usb_id as ID_USB_INTERFACES) — any vendor, no
+    # vendor-ID list to maintain. Group-based on purpose: it works in
+    # every context (SSH, system units, no active seat), where a uaccess
+    # ACL only reaches the seated user. No TAG+="uaccess" here (removed
+    # 2026-12-29): extraRules land in 99-local.rules, after
+    # 73-seat-late.rules has already run the uaccess builtin, so the tag
+    # was a no-op. Fastboot (ff4203) is not matched by this rule;
+    # systemd's own 70-uaccess.rules tags adb AND fastboot devices.
     udev.extraRules = ''
-      SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*ff4201*", MODE="0664", GROUP="adbusers", TAG+="uaccess"
+      SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*ff4201*", MODE="0664", GROUP="adbusers"
     '';
   };
 
