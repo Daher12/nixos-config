@@ -41,7 +41,7 @@ A personal NixOS flake managing **3 hosts** (yoga, latitude, nix-media) with a m
 │   ├── latitude/              # Host-specific: default.nix, disks.nix (disko), hardware-configuration.nix (drivers only), home.nix
 │   └── nix-media/             # Host-specific: default.nix, docker.nix, monitoring.nix, caddy.nix, maintenance.nix (auto-upgrade + weekly reboot, Result-probe guard), ntfy.nix + alertmanager-ntfy-bridge.py (push alerts, daily heartbeat; `ntfy_topic_user` renders the same key user-readable so interactive pushes work), zsh-functions.zsh (aria + unrarall media helpers, read into `programs.zsh.interactiveShellInit`, `@mediaLane@` substituted in default.nix: `aria` = links.txt inbox → lane, detached, session file for resume/retry, ntfy on finish, link archives pruned after an error-free run; `unrarall` = extract in cwd, per-set `.aria2` in-flight guard, verify-before-delete via `unrar vt` name+size, `-d` auto-delete verified sets, `-b` detached), dashboards/, landing.html, hardware-configuration.nix
 ├── home/                      # Shared Home Manager: battery refresh, browsers, cnl2.nix (Click'n'Load listener) + cnl2.py, terminal, theme, git, opencode + opencode-skills/ (portable docx/pdf/pptx/xlsx skills), niri.nix (compositor KDL) + noctalia.nix (shell) + assets/fonts/ (vendored Google Sans Flex)
-├── pkgs/                      # Custom packages: colloid-gtk, fluent-icons, zcode (AppImage), mikromcp, is-on-ac
+├── pkgs/                      # Custom packages: fluent-icons, zcode (AppImage), mikromcp, is-on-ac
 ├── secrets/                   # SOPS-encrypted per-host secrets (age keys)
 ├── tests/                     # 7 NixOS VM tests, run via `scripts/test-suite vm` (NOT part of `checks`)
 ├── README.md                  # Fleet overview + operating commands (human entry point)
@@ -146,7 +146,7 @@ nixosConfigurations.yoga = mkHost {
 4. Hardware modules (if `withHardware = true`)
 5. Profile modules
 6. Infrastructure: sops-nix, home-manager, disko
-7. nixpkgs config with overlays (colloid, fluent, zcode, mikromcp, is-on-ac — single overlay stage; an old second overlay that disabled `python313Packages.fastmcp`'s test suite is GONE, as is the quickshell/dms-greeter stage that died with the Hyprland stack 2026-11-14)
+7. nixpkgs config with overlays (fluent, zcode, mikromcp, is-on-ac — single overlay stage; an old second overlay that disabled `python313Packages.fastmcp`'s test suite is GONE, as is the quickshell/dms-greeter stage that died with the Hyprland stack 2026-11-14)
 8. Traceability: `system.configurationRevision = self.rev or self.dirtyRev or null` (added 2026-10-19 — `nixos-version --configuration-revision` then answers which commit a running system was built from). nix-media's auto-upgrade references its clone as `git+file:` (since 2026-12-28): a `path:` ref carries no revision, so this stayed `null` on every auto-upgraded generation there
 9. specialArgs (NixOS + HM): `inputs`, `flakeRoot`, `mainUser`, `homeDirectory`, `fleetKeys` (`lib/keys.nix` — SSH public-key constants)
 
