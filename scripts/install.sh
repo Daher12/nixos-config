@@ -384,7 +384,10 @@ if [[ $HAS_SOPS -eq 1 ]]; then
   fi
 
   if [[ $SOPS_KEY_INSTALLED -eq 1 ]] && [[ -n "$SOPS_PUBKEY" ]]; then
-    if yaml_recipients | grep -qx "$SOPS_PUBKEY"; then
+    # Captured before grepping: `producer | grep -q` can fail under pipefail
+    # when grep exits on the first hit and the producer dies of SIGPIPE.
+    sops_recipients=$(yaml_recipients)
+    if grep -qx "$SOPS_PUBKEY" <<<"$sops_recipients"; then
       SOPS_RECIPIENT_OK=1
       info "sops identity OK: provisioned key is a recipient of the pinned yaml"
     fi
