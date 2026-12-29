@@ -63,7 +63,7 @@ confirm() {
 
 export NIX_CONFIG="experimental-features = nix-command flakes"
 
-deps=(nix git mountpoint curl timeout nixos-install mount umount find findmnt btrfs)
+deps=(nix git mountpoint curl timeout nixos-install mount umount find findmnt realpath btrfs)
 for cmd in "${deps[@]}"; do
   command -v "$cmd" >/dev/null || die "Missing required command: $cmd"
 done
@@ -149,13 +149,17 @@ info "User:         $USER_NAME (uid=$USER_UID, group=$USER_GROUP gid=${USER_GID:
 
 # --- Backup prompt ---
 
-read -rp "Backup USB path (e.g. /mnt/usb, or none): " BACKUP_PATH
+read -rp "Backup USB path (e.g. /media/usb, or none): " BACKUP_PATH
 USE_BACKUP=1
-if [[ "$BACKUP_PATH" == "none" || ! -d "$BACKUP_PATH" ]]; then
-  echo "WARNING: No backup path - SSH keys and machine-id will be freshly generated."
-  echo "  On sops hosts this also means no identity restore (fresh key generated"
-  echo "  for method=age) - see the credentials note in the usage text."
+if [[ "$BACKUP_PATH" == "none" ]]; then
+  echo "WARNING: No backup - host keys, machine-id and sops identity are generated fresh."
   USE_BACKUP=0
+else
+  # A typo must not silently turn into "no backup" right before a disk wipe.
+  [[ -d "$BACKUP_PATH" ]] || die "Backup path not found: $BACKUP_PATH (type 'none' to skip)"
+  BACKUP_PATH=$(realpath "$BACKUP_PATH")
+  # disko mounts the new root on /mnt, which would hide anything mounted below it.
+  [[ "$BACKUP_PATH/" != /mnt/* ]] || die "Mount the backup outside /mnt (e.g. /media/usb)"
 fi
 
 MACHINE_ID_AVAILABLE=0
