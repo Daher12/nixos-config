@@ -133,6 +133,21 @@ in
             directory = ".local/share/onlyoffice";
             mode = "0700";
           }
+          # zoxide's jump database (programs.zoxide, modules/core/shell.nix):
+          # unpersisted, the directory history reset on every root wipe.
+          {
+            directory = ".local/share/zoxide";
+            mode = "0700";
+          }
+          # GNOME Text Editor (org.gnome.TextEditor): drafts/ +
+          # session.gvariant — unsaved-document drafts and the
+          # restore-session state, lost on every root wipe without this.
+          # A directory entry on purpose; the recently-used.xbel lesson
+          # below is about single-FILE entries and atomic renames.
+          {
+            directory = ".local/share/org.gnome.TextEditor";
+            mode = "0700";
+          }
           # Desktop-split entries (audit 2026-11-26): papers + monitors.xml
           # have writers only under GNOME (desktop-gnome module / mutter),
           # the zcode launcher log only under niri (home/niri.nix).
