@@ -52,19 +52,24 @@ HIBERNATE_ENABLED=1
 # resume and is unchanged on an in-place abort:
 #   real resume    ⇒ off_grew > RESUME_OFF_MIN (fastest power press
 #                    + POST + restore ≥ ~25s in practice)
-#   in-place abort ⇒ off_grew ≈ 0 AND up_grew > ABORT_UPTIME (the
-#                    whole reclaim/snapshot/unwind ran in-kernel)
+#   in-place abort ⇒ off_grew <= RESUME_OFF_MIN, whatever the attempt
+#                    took. No minimum attempt time (2026-12-29): the old
+#                    `up_grew > ABORT_UPTIME` gate left fast aborts
+#                    without any response — disarmed, machine left awake
+#                    on battery — and the `systemctl is-failed` fallback
+#                    meant for them could never fire: this hook runs
+#                    inside systemd-hibernate.service, which is still
+#                    `activating` until the post hooks return.
 # If monotonic can't be read, detection is skipped entirely
 # (fail-safe: no reboot decision on missing data).
-ABORT_UPTIME=30
 RESUME_OFF_MIN=10
 TOLERANCE=60 # wake within this window of the deadline = timer wake
 # The kernel can abort a hibernate yet have the write() to
 # /sys/power/state return success — observed 2026-09-06 23:38 (usb
 # device failed during freeze-phase device suspend, no image
 # written, systemd-hibernate.service NOT failed, no error logged)
-# — so `systemctl is-failed` alone cannot detect kernel-level
-# aborts; it is kept only as a secondary trigger.
+# — so only the clock check above detects aborts; no unit-state
+# probe can (see ABORT DETECTION).
 
 log() { echo "yoga-s2h: $*"; }
 on_ac() {
@@ -627,21 +632,20 @@ case "$1:${SYSTEMD_SLEEP_ACTION:-}" in
         up_grew=$(( $(now_uptime) - hib_uptime ))
         if [ "$off_grew" -gt "$RESUME_OFF_MIN" ]; then
           log "hibernate cycle completed (powered off ≈${off_grew}s)"
-        elif [ "$up_grew" -gt "$ABORT_UPTIME" ]; then
+        else
+          # No off-time = an abort, however fast (ABORT DETECTION).
+          # Depth from the kernel log: "SMU is resuming" since the
+          # attempt started means amdgpu went down and was unwound.
           if journalctl -k --no-pager --since "@$hib_epoch" 2>/dev/null | grep -q "SMU is resuming"; then
             decision=reboot
           else
             decision=resuspend
           fi
+          log "no off-time after a ${up_grew}s hibernate attempt - aborted in-kernel, decision=$decision"
         fi
       else
         log "WARNING: monotonic clock unavailable — abort detection skipped"
       fi
-    fi
-    # Secondary trigger: attempts systemd itself failed (e.g. the
-    # 2026-09-03 -ENOMEM abort, too fast for the uptime check).
-    if [ -z "$decision" ] && systemctl is-failed --quiet systemd-hibernate.service; then
-      decision=resuspend
     fi
     if [ -n "$decision" ]; then
       echo "$decision" > "$DECISION_FILE"

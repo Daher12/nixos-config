@@ -176,10 +176,6 @@ refuse() { # logind declines. flip-after-ask: the scenario moves one fake
   exit 1
 }
 case "$1" in
-  is-failed)
-    [ "$*" = "is-failed --quiet systemd-hibernate.service" ] && [ -f "$M/hib-failed" ] && exit 0
-    exit 1
-    ;;
   suspend)
     # suspend-refuse: logind declines the recheck's re-suspend.
     [ -f "$M/suspend-refuse" ] && exit 1
@@ -841,11 +837,24 @@ run_hook post hibernate
 assert_file_val "B5 shallow abort decides resuspend" /run/yoga-s2h-decision resuspend
 assert_contains "$W/hook.log" "shallow unwind" "B5 logs shallow abort"
 
-# B6: secondary trigger — unit failed, no hibstate
+# B6a: FAST shallow abort — off_grew 0, up_grew 5 (under the old 30s gate)
 reset_state
-touch "$M/hib-failed"
+printf '1700000000 1000 500\n' > /run/yoga-s2h-hibstate
+set_uptime 1005
 run_hook post hibernate
-assert_file_val "B6 failed unit triggers resuspend" /run/yoga-s2h-decision resuspend
+assert_file_val "B6a fast shallow abort decides resuspend" /run/yoga-s2h-decision resuspend
+assert_contains "$W/hook.log" "no off-time after a 5s hibernate attempt" "B6a logs the attempt length"
+assert_contains "$W/hook.log" "shallow unwind" "B6a logs shallow abort"
+assert_calls "B6a defers re-suspend 15s" "unit=yoga-s2h-recheck.*on-active=15s"
+
+# B6b: FAST deep abort — same clocks, SMU marker present
+reset_state
+printf '1700000000 1000 500\n' > /run/yoga-s2h-hibstate
+set_uptime 1005
+touch "$M/smu"
+run_hook post hibernate
+assert_file_val "B6b fast deep abort decides reboot" /run/yoga-s2h-decision reboot
+assert_contains "$W/hook.log" "reboot pending" "B6b logs reboot pending"
 
 # B7: monotonic unavailable
 reset_state

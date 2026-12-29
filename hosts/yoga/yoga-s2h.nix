@@ -91,7 +91,7 @@
   #                 the outcome (real resume ⇒
   #                 BOOTTIME−MONOTONIC divergence grew by the off-time,
   #                 logged as "cycle completed"; in-place abort ⇒
-  #                 divergence unchanged + uptime growth > 30s — see
+  #                 divergence unchanged, whatever the attempt took — see
   #                 ABORT DETECTION below) and respond by depth on
   #                 aborts: amdgpu was suspended+unwound ("SMU is
   #                 resuming" in the kernel log) → reboot when
