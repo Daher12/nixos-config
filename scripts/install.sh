@@ -428,6 +428,10 @@ mkdir -p "$USER_HOME"/{nixos-config,Documents,Downloads}
 if [[ "$USE_BACKUP" -eq 1 ]]; then
   [[ -d "$BACKUP_PATH/user_ssh" ]] && cp -a "$BACKUP_PATH/user_ssh/." "$USER_HOME/.ssh/"
   [[ -d "$BACKUP_PATH/gnupg"   ]] && cp -a "$BACKUP_PATH/gnupg/."    "$USER_HOME/.gnupg/"
+  # sops admin key: persisted on yoga, gone after a wipe unless restored.
+  if [[ -f "$BACKUP_PATH/user_age/keys.txt" ]]; then
+    install -D -m 600 "$BACKUP_PATH/user_age/keys.txt" "$USER_HOME/.config/sops/age/keys.txt"
+  fi
 fi
 
 info "Cloning repo into user home (pinned to install commit)..."
