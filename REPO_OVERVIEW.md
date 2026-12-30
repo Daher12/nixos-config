@@ -143,10 +143,10 @@ nixosConfigurations.yoga = mkHost {
 2. Feature modules (always, but toggled via `mkIf`)
 3. Hardware modules (if `withHardware = true`)
 4. Profile modules
-6. Infrastructure: sops-nix, home-manager, disko
-7. nixpkgs config with overlays (fluent, zcode, mikromcp, is-on-ac — single overlay stage; an old second overlay that disabled `python313Packages.fastmcp`'s test suite is GONE, as is the quickshell/dms-greeter stage that died with the Hyprland stack 2026-11-14)
-8. Traceability: `system.configurationRevision = self.rev or self.dirtyRev or null` (added 2026-10-19 — `nixos-version --configuration-revision` then answers which commit a running system was built from). nix-media's auto-upgrade references its clone as `git+file:` (since 2026-12-28): a `path:` ref carries no revision, so this stayed `null` on every auto-upgraded generation there
-9. specialArgs (NixOS + HM): `inputs`, `flakeRoot`, `mainUser`, `homeDirectory`, `fleetKeys` (`lib/keys.nix` — SSH public-key constants)
+5. Infrastructure: sops-nix, home-manager, disko
+6. nixpkgs config with overlays (fluent, zcode, mikromcp, is-on-ac — single overlay stage; an old second overlay that disabled `python313Packages.fastmcp`'s test suite is GONE, as is the quickshell/dms-greeter stage that died with the Hyprland stack 2026-11-14)
+7. Traceability: `system.configurationRevision = self.rev or self.dirtyRev or null` (added 2026-10-19 — `nixos-version --configuration-revision` then answers which commit a running system was built from). nix-media's auto-upgrade references its clone as `git+file:` (since 2026-12-28): a `path:` ref carries no revision, so this stayed `null` on every auto-upgraded generation there
+8. specialArgs (NixOS + HM): `inputs`, `flakeRoot`, `mainUser`, `homeDirectory`, `fleetKeys` (`lib/keys.nix` — SSH public-key constants)
 
 ---
 
