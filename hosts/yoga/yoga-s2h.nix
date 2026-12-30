@@ -61,8 +61,8 @@
   #                 check-in and re-suspend (~15s awake per check-in);
   #                 on battery → the power died during sleep: hibernate
   #                 immediately at/below LOW_BAT, else open a normal 2h
-  #                 window via the recheck transient unit. Manual wake, a
-  #                 completed cycle clears all state.
+  #                 window via the recheck transient unit. Manual wake or
+  #                 a completed cycle clears all state.
   #   hibernate     entry point of the deferred hibernate
   #                 (schedule_hibernate below; $1=hibernate, no
   #                 SYSTEMD_SLEEP_ACTION). The machine is fully awake,
