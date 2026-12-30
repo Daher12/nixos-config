@@ -62,7 +62,7 @@
   #                 on battery → the power died during sleep: hibernate
   #                 immediately at/below LOW_BAT, else open a normal 2h
   #                 window via the recheck transient unit. Manual wake, a
-  #                 completed cycle or a reboot clears all state.
+  #                 completed cycle clears all state.
   #   hibernate     entry point of the deferred hibernate
   #                 (schedule_hibernate below; $1=hibernate, no
   #                 SYSTEMD_SLEEP_ACTION). The machine is fully awake,
@@ -92,13 +92,13 @@
   #                 BOOTTIME−MONOTONIC divergence grew by the off-time,
   #                 logged as "cycle completed"; in-place abort ⇒
   #                 divergence unchanged, whatever the attempt took — see
-  #                 ABORT DETECTION below) and respond by depth on
-  #                 aborts: amdgpu was suspended+unwound ("SMU is
-  #                 resuming" in the kernel log) → reboot when
-  #                 unattended / warn when the user is present (TTM
-  #                 corruption class, drm/amd #5470); shallow abort →
-  #                 re-suspend and retry in 2h. Clear leftover timer
-  #                 state either way.
+  #                 ABORT DETECTION below) and respond: an abort always
+  #                 re-suspends and retries in 2h (unattended) or stays
+  #                 awake with a warning (lid open/AC). NO depth split
+  #                 (2026-12-30): the former "SMU is resuming ⇒ reboot"
+  #                 marker fires on every attempt, successes included —
+  #                 see the response note in yoga-s2h.sh. Clear leftover
+  #                 timer state either way.
   #
   # The 2h timer is deliberately long — a full cycle costs ≈1% battery
   # (measured 2026-09-07: 11h powered off, 35%→34%) — and it is not a

@@ -25,7 +25,7 @@
 # the 2026-10-19 two-window set (S4/S5 and R1/R2 since reworked), G covers
 # the 2026-11-29 AC-loss guard, D the deferred-hibernate entry with its
 # 2026-12-15 retry loop, Q the interrupted-hibernate rules of the same
-# round (short retry, stale units, kept reboot decision).
+# round (short retry, stale units, decisions dropped at suspend).
 set -u
 
 HOOK=/etc/systemd/system-sleep/yoga-s2h
@@ -214,13 +214,11 @@ echo "systemd-run $*" >> /tmp/s2h/calls.log
 exit 0
 EOS
 
-# journalctl shim: deterministic monotonic clock (now_mono -> 1234) and an
-# opt-in "SMU is resuming" kernel marker for the deep-abort branch.
+# journalctl shim: deterministic monotonic clock (now_mono -> 1234).
 cat > "$W/shims/journalctl" <<'EOS'
 #!/usr/bin/env bash
 M=/tmp/s2h/mode
 if [[ "$*" == *"-k"* ]]; then
-  [ -f "$M/smu" ] && echo "kernel: [   12.100000] amdgpu: SMU is resuming..."
   exit 0
 fi
 [ -f "$M/mono-empty" ] && exit 0
@@ -495,20 +493,15 @@ assert_calls "R2 ac-guard recheck re-suspends with the lid open too" "^systemctl
 assert_contains "$W/hook.log" "ac-guard recheck: re-suspending" "R2 logs re-suspend (lid open)"
 
 reset_state
-echo reboot > /run/yoga-s2h-decision
-run_recheck
-assert_calls "R3 deep-abort recheck reboots" "systemctl reboot"
-
-reset_state
 echo resuspend > /run/yoga-s2h-decision
 run_recheck
 assert_calls "R4 shallow-abort recheck re-suspends" "systemctl suspend"
 
 reset_state
-echo reboot > /run/yoga-s2h-decision
+echo resuspend > /run/yoga-s2h-decision
 set_lid open
 run_recheck
-assert_no_call "R5 lid open drops reboot decision" "systemctl reboot"
+assert_no_call "R5 lid open stays awake - no suspend" "systemctl suspend"
 assert_contains "$W/hook.log" "lid is open, staying awake" "R5 logs lid-open stay-awake"
 
 reset_state
@@ -611,8 +604,8 @@ assert_absent "D6 marker consumed" /run/yoga-s2h-decision
 inhibit_released "D6 releases the inhibitor on cancel"
 
 # D7: a REAL attempt that fails (shim consumes the marker) → the loop
-# must stay out of the way; post:hibernate answers (deep abort ⇒ reboot,
-# shallow ⇒ re-suspend) and owns the deadline.
+# must stay out of the way; post:hibernate answers (abort ⇒ re-suspend)
+# and owns the deadline.
 reset_state
 set_deadline_rel -30
 echo hibernate > /run/yoga-s2h-decision
@@ -726,9 +719,7 @@ run_hook post suspend
 assert_absent "Q3 manual wake resets the retry counter" /run/yoga-s2h-retries
 
 # Q4: pre:suspend stops frozen transient units (hibernate + recheck) and
-# drops their stale decision — but NEVER a pending reboot: the deep-abort
-# response must survive any number of suspends, and its recheck unit is
-# what executes it.
+# drops their stale decision — no decision survives a suspend.
 reset_state
 set_deadline_rel -30
 echo resuspend > /run/yoga-s2h-decision
@@ -736,14 +727,6 @@ run_hook pre suspend
 assert_calls "Q4 stale recheck unit stopped" "^systemctl stop --no-block yoga-s2h-recheck.timer yoga-s2h-recheck.service$"
 assert_calls "Q4 stale hibernate unit stopped" "^systemctl stop --no-block yoga-s2h-hibernate.timer yoga-s2h-hibernate.service$"
 assert_absent "Q4 stale resuspend decision dropped" /run/yoga-s2h-decision
-
-reset_state
-set_deadline_rel -30
-echo reboot > /run/yoga-s2h-decision
-run_hook pre suspend
-assert_no_call "Q4 reboot recheck unit left armed" "stop.*yoga-s2h-recheck"
-assert_file_val "Q4 pending reboot decision kept" /run/yoga-s2h-decision reboot
-assert_calls "Q4 stale hibernate unit stopped even with a reboot pending" "stop --no-block yoga-s2h-hibernate"
 
 # Q5: logind refuses the recheck's re-suspend (2026-12-15 16:30: lost in
 # silence) → a WARNING in the journal
@@ -819,23 +802,13 @@ set_uptime 2000
 run_hook post hibernate
 assert_contains "$W/hook.log" "hibernate cycle completed" "B3 classifies real resume"
 
-# B4: deep abort — off_grew 0, up_grew 734, SMU marker present
-reset_state
-printf '1700000000 1000 500\n' > /run/yoga-s2h-hibstate
-set_uptime 1734
-touch "$M/smu"
-run_hook post hibernate
-assert_file_val "B4 SMU abort decides reboot" /run/yoga-s2h-decision reboot
-assert_calls "B4 defers reboot recheck 15s" "unit=yoga-s2h-recheck.*on-active=15s"
-assert_contains "$W/hook.log" "reboot pending" "B4 logs reboot pending"
-
-# B5: shallow abort — no SMU marker
+# B5: slow abort — off_grew 0, up_grew 734
 reset_state
 printf '1700000000 1000 500\n' > /run/yoga-s2h-hibstate
 set_uptime 1734
 run_hook post hibernate
 assert_file_val "B5 shallow abort decides resuspend" /run/yoga-s2h-decision resuspend
-assert_contains "$W/hook.log" "shallow unwind" "B5 logs shallow abort"
+assert_contains "$W/hook.log" "aborted in-kernel" "B5 logs the abort response"
 
 # B6a: FAST shallow abort — off_grew 0, up_grew 5 (under the old 30s gate)
 reset_state
@@ -844,17 +817,8 @@ set_uptime 1005
 run_hook post hibernate
 assert_file_val "B6a fast shallow abort decides resuspend" /run/yoga-s2h-decision resuspend
 assert_contains "$W/hook.log" "no off-time after a 5s hibernate attempt" "B6a logs the attempt length"
-assert_contains "$W/hook.log" "shallow unwind" "B6a logs shallow abort"
+assert_contains "$W/hook.log" "aborted in-kernel" "B6a logs the abort response"
 assert_calls "B6a defers re-suspend 15s" "unit=yoga-s2h-recheck.*on-active=15s"
-
-# B6b: FAST deep abort — same clocks, SMU marker present
-reset_state
-printf '1700000000 1000 500\n' > /run/yoga-s2h-hibstate
-set_uptime 1005
-touch "$M/smu"
-run_hook post hibernate
-assert_file_val "B6b fast deep abort decides reboot" /run/yoga-s2h-decision reboot
-assert_contains "$W/hook.log" "reboot pending" "B6b logs reboot pending"
 
 # B7: monotonic unavailable
 reset_state

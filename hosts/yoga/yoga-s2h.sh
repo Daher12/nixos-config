@@ -199,15 +199,13 @@ schedule_recheck() {
 # at some later wake — the 2026-12-15 "timer already loaded" mess.
 # Stopped here; the interrupted hibernate comes back through the
 # short-retry rule in pre:suspend. A pending decision goes with its
-# unit — EXCEPT `reboot`: the deep-abort response must survive any
-# number of suspends, and its recheck unit is what executes it.
+# unit — no decision survives a suspend (the reboot-survives-suspend
+# exemption of the old deep-abort split went with it, 2026-12-30).
 # --no-block: this runs inside the suspend path and must never wait
 # on a unit that is slow to die.
 stop_stale_units() {
-  if [ "$(cat "$DECISION_FILE" 2>/dev/null)" != "reboot" ]; then
-    systemctl stop --no-block yoga-s2h-recheck.timer yoga-s2h-recheck.service 2>/dev/null || true
-    rm -f "$DECISION_FILE"
-  fi
+  systemctl stop --no-block yoga-s2h-recheck.timer yoga-s2h-recheck.service 2>/dev/null || true
+  rm -f "$DECISION_FILE"
   systemctl stop --no-block yoga-s2h-hibernate.timer yoga-s2h-hibernate.service 2>/dev/null || true
 }
 # Post-mortem of the usb 3-3 (AX210 BT) hunt, kept so nobody retries
@@ -235,7 +233,7 @@ case "$1:${SYSTEMD_SLEEP_ACTION:-}" in
     # hypothetical in-hook re-entry with an action set.
     # Deferred from post:suspend (AC-guard check-ins and AC-loss
     # re-suspends) and post:hibernate (abort response) via
-    # systemd-run (logind refuses in-hook sleep/reboot requests).
+    # systemd-run (logind refuses in-hook sleep requests).
     # Acts on the decision recorded there, re-checked against fresh
     # lid/AC state at fire time.
     [ -r "$DECISION_FILE" ] || exit 0
@@ -261,9 +259,6 @@ case "$1:${SYSTEMD_SLEEP_ACTION:-}" in
       log "post-abort recheck: lid is open, staying awake ($decision dropped) $(power_state)"
     elif on_ac; then
       log "post-abort recheck: on AC, staying awake ($decision dropped) $(power_state)"
-    elif [ "$decision" = "reboot" ]; then
-      log "rebooting after deep-aborted hibernate (amdgpu was suspended+unwound)"
-      systemctl reboot
     else
       log "re-suspending after aborted/refused hibernate (hibernate retry in 2h) $(power_state)"
       systemctl suspend || log "WARNING: re-suspend refused (logind still busy?) - the next lid event or idle suspend has to do it $(power_state)"
@@ -330,9 +325,9 @@ case "$1:${SYSTEMD_SLEEP_ACTION:-}" in
     # survives ONLY a logind-level refusal (inhibitor, "Not enough
     # swap space", "already in progress") — i.e. no hook ever ran
     # and nothing else recovers. A non-zero exit after a REAL attempt
-    # is answered by post:hibernate instead (deep abort ⇒ reboot,
-    # shallow ⇒ re-suspend); retrying or suspending here would race
-    # that decision (a suspend would preempt the 15s reboot timer).
+    # is answered by post:hibernate instead (abort ⇒ re-suspend);
+    # retrying or suspending here would race
+    # that decision (a suspend would preempt the 15s recheck timer).
     outcome=gaveup
     tries=0
     while [ "$tries" -lt "$HIB_TRIES" ]; do
@@ -607,21 +602,26 @@ case "$1:${SYSTEMD_SLEEP_ACTION:-}" in
     else
       log "WARNING: could not re-enable zswap after resume - swap runs uncompressed until the next hook cycle or reboot"
     fi
-    # Abort detection + proportional response. Two depths, from the
-    # two observed aborts:
-    #   shallow (2026-09-06 23:38): a USB device failed during
-    #     freeze-phase device suspend, amdgpu never suspended, the
-    #     machine ran all night afterwards without incident.
-    #   deep (2026-09-06 01:26 incident): amdgpu DID suspend and was
-    #     unwound — that state carries the TTM LRU corruption that
-    #     oopsed 20 min later and hard-locked the machine (drm/amd
-    #     #5470 class). Marker: "SMU is resuming" in the kernel log
-    #     since the attempt started = amdgpu went down and came back.
-    # Deep abort, unattended (lid closed, battery): reboot — the
-    # documented mitigation, and a hard lock loses the session
-    # anyway. Deep abort with the user present (lid open/AC): warn
-    # loudly and stay up. Shallow abort unattended: re-suspend and
-    # retry in 2h. On a clean resume none of this triggers.
+    # Abort detection + response (2026-12-30: ONE depth). A cycle
+    # without off-time is an in-place abort — the kernel can abort and
+    # still return success from the /sys/power/state write (2026-09-06
+    # 23:38: usb device failed in freeze-phase, no image, unit NOT
+    # failed). Response is always re-suspend + retry in 2h, unattended;
+    # with the user present (lid open/AC) warn and stay up.
+    # There is NO depth split any more. The old marker ("SMU is
+    # resuming" since the attempt = amdgpu went down → reboot) is
+    # invalid: the journal shows that line on EVERY attempt, incl.
+    # successes — amdgpu runtime-resumes during snapshot preallocation,
+    # before the image exists (decoded 12-29 00:42: SMU at 27213.789,
+    # "Basic memory bitmaps freed" + HibernateLocation removed at
+    # 27213.797). It also fires on every s2idle wake. REPO_OVERVIEW:515
+    # had already flagged the "SMU replay" as normal for a completed
+    # cycle; the 2026-09-07 22:02 "deep abort" was such a misread. No
+    # real abort exists in the retained journals to derive a better
+    # marker from; the Sep-6 TTM corruption class is fixed by
+    # CVE-2026-98166. The old reboot decision and its plumbing are gone
+    # (2026-12-30): nothing produced it, and a hand-written decision
+    # file had nothing to consume it.
     decision=""
     if [ -r "$HIBSTATE_FILE" ]; then
       read -r hib_epoch hib_uptime hib_mono < "$HIBSTATE_FILE"
@@ -638,13 +638,9 @@ case "$1:${SYSTEMD_SLEEP_ACTION:-}" in
           log "hibernate cycle completed (powered off ≈${off_grew}s)"
         else
           # No off-time = an abort, however fast (ABORT DETECTION).
-          # Depth from the kernel log: "SMU is resuming" since the
-          # attempt started means amdgpu went down and was unwound.
-          if journalctl -k --no-pager --since "@$hib_epoch" 2>/dev/null | grep -q "SMU is resuming"; then
-            decision=reboot
-          else
-            decision=resuspend
-          fi
+          # Always resuspend — see the response note above for why
+          # there is no deep/shallow split.
+          decision=resuspend
           log "no off-time after a ${up_grew}s hibernate attempt - aborted in-kernel, decision=$decision"
         fi
       else
@@ -653,12 +649,7 @@ case "$1:${SYSTEMD_SLEEP_ACTION:-}" in
     fi
     if [ -n "$decision" ]; then
       echo "$decision" > "$DECISION_FILE"
-      if [ "$decision" = "reboot" ]; then
-        log "hibernate aborted AFTER amdgpu suspend (TTM corruption risk): reboot pending"
-        wall "yoga-s2h: hibernate aborted mid-GPU-suspend; rebooting to avoid amdgpu/TTM corruption (drm/amd #5470 class)" 2>/dev/null || true
-      else
-        log "hibernate aborted in-kernel (shallow unwind): re-suspend pending"
-      fi
+      log "hibernate aborted in-kernel: re-suspend pending"
       if ! lid_open && ! on_ac; then
         if schedule_recheck; then
           log "abort response ($decision) deferred 15s"
