@@ -255,7 +255,7 @@ in
     };
 
     groups = {
-      ${mainUser}.gid = 982;
+      ${mainUser}.gid = 982; # also the NFS anon gid (media.nix)
 
       # Hardware GID pins consumed by docker.nix (--group-add for /dev/dri
       # access). Values equal the nixpkgs defaults (config-side no-op) — the
