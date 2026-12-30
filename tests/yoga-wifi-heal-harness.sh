@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stub harness for the yoga-wifi-resume-heal unit script (hosts/yoga/default.nix):
+# Stub harness for the yoga-wifi-resume-heal unit script (hosts/yoga/wifi-heal.nix):
 # fake nmcli/systemctl/sleep/modprobe on PATH, ~1s per case, no root, no VM.
 # RUN AFTER EVERY EDIT to that script — no flake check or VM test executes it,
 # and three of its past bugs lived only in failure paths (connected-pattern
