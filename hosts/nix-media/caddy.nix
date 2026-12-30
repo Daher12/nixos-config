@@ -11,12 +11,12 @@ let
   fqdn = "${config.networking.hostName}.tail6db26.ts.net";
 
   # --- Service Definitions (Single Source of Truth) ---
-  # Ports come from roles.media.ports (shared with docker.nix binds and
+  # Ports come from host.media.ports (shared with docker.nix binds and
   # monitoring.nix scrape targets); icon/title/description are caddy-local.
   # Services that CAN join the /<name>/ path scheme.
   proxiedServices = {
     jellyfin = {
-      port = config.roles.media.ports.jellyfin;
+      port = config.host.media.ports.jellyfin;
       icon = "play-circle";
       title = "Jellyfin";
       description = "Legacy media server (pinned)";
@@ -24,14 +24,14 @@ let
       healthEndpoint = "/jellyfin/health";
     };
     audiobookshelf = {
-      port = config.roles.media.ports.audiobookshelf;
+      port = config.host.media.ports.audiobookshelf;
       icon = "headphones";
       title = "Audiobookshelf";
       description = "Audiobooks and Podcast library";
       healthEndpoint = "/audiobookshelf/ping";
     };
     grafana = {
-      port = config.roles.media.ports.grafana;
+      port = config.host.media.ports.grafana;
       icon = "bar-chart";
       title = "Grafana";
       description = "System monitoring and metrics";
@@ -52,7 +52,7 @@ let
       icon = "film";
       title = "Silo";
       description = "Media streaming: Movies, TV, and Kids";
-      url = "https://${fqdn}:${toString config.roles.media.ports.siloHttps}/";
+      url = "https://${fqdn}:${toString config.host.media.ports.siloHttps}/";
       # Ready endpoint exposed under the main vhost (see /silo-health).
       healthEndpoint = "/silo-health";
     };
@@ -134,7 +134,7 @@ in
       # endpoint under the main vhost keeps the status dot honest.
       handle /silo-health {
         rewrite * /api/v1/ready
-        reverse_proxy http://127.0.0.1:${toString config.roles.media.ports.silo}
+        reverse_proxy http://127.0.0.1:${toString config.host.media.ports.silo}
       }
 
       # Generated Redirects (e.g., /jellyfin -> /jellyfin/)
@@ -162,14 +162,14 @@ in
     # the tailscale cert is per-hostname, so no second issuance. Caddy
     # passes range requests and websockets by default (Silo seeking and
     # live updates need both).
-    virtualHosts."${config.networking.hostName}.tail6db26.ts.net:${toString config.roles.media.ports.siloHttps}".extraConfig =
+    virtualHosts."${config.networking.hostName}.tail6db26.ts.net:${toString config.host.media.ports.siloHttps}".extraConfig =
       ''
         tls { get_certificate tailscale }
         header {
           X-Content-Type-Options "nosniff"
           -Server
         }
-        reverse_proxy http://127.0.0.1:${toString config.roles.media.ports.silo}
+        reverse_proxy http://127.0.0.1:${toString config.host.media.ports.silo}
       '';
   };
 

@@ -24,7 +24,6 @@
   testers,
   coreModule,
   featuresModule,
-  rolesModule,
   hardwareModule,
   diskoModule,
   homeManagerModule,
@@ -63,7 +62,6 @@
           homeManagerModule
           coreModule
           featuresModule
-          rolesModule
           hardwareModule
           diskoModule
           latitudeModule

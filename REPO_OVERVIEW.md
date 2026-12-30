@@ -33,13 +33,12 @@ A personal NixOS flake managing **3 hosts** (yoga, latitude, nix-media) with a m
 ├── modules/
 │   ├── core/                  # Always-on: boot, nix, users, networking, locale, sysctl
 │   ├── features/              # Optional: desktop, bluetooth, fonts, impermanence, VPN, VMs, etc.
-│   ├── hardware/              # GPU drivers, KVM, TDP, nvidia-disable
-│   └── roles/                 # Server roles (media server NFS)
+│   └── hardware/              # GPU drivers, KVM, TDP, nvidia-disable
 ├── profiles/                  # Role bundles applied via mkHost (laptop, desktop-gnome, desktop-niri)
 ├── hosts/
 │   ├── yoga/                  # Host-specific: default.nix, disks.nix (disko), home.nix, opencode.nix (enable + persistence), yoga-s2h.nix (suspend-then-hibernate hook; body in yoga-s2h.sh), touchpad.nix (ELAN06FA episode capture+rebind tool `yoga-touchpad-reset` — OFF by default, one-line activation via features.touchpad-reset.enable)
 │   ├── latitude/              # Host-specific: default.nix, disks.nix (disko), hardware-configuration.nix (drivers only), home.nix
-│   └── nix-media/             # Host-specific: default.nix, docker.nix, monitoring.nix, caddy.nix, maintenance.nix (auto-upgrade + weekly reboot, Result-probe guard), ntfy.nix + alertmanager-ntfy-bridge.py (push alerts, daily heartbeat; `ntfy_topic_user` renders the same key user-readable so interactive pushes work), zsh-functions.zsh (aria + unrarall media helpers, read into `programs.zsh.interactiveShellInit`, `@mediaLane@` substituted in default.nix: `aria` = links.txt inbox → lane, detached, session file for resume/retry, ntfy on finish, link archives pruned after an error-free run; `unrarall` = extract in cwd, per-set `.aria2` in-flight guard, verify-before-delete via `unrar vt` name+size, `-d` auto-delete verified sets, `-b` detached), dashboards/, landing.html, hardware-configuration.nix
+│   └── nix-media/             # Host-specific: default.nix, media.nix (NFS export + `host.media.ports`), docker.nix, monitoring.nix, caddy.nix, maintenance.nix (auto-upgrade + weekly reboot, Result-probe guard), ntfy.nix + alertmanager-ntfy-bridge.py (push alerts, daily heartbeat; `ntfy_topic_user` renders the same key user-readable so interactive pushes work), zsh-functions.zsh (aria + unrarall media helpers, read into `programs.zsh.interactiveShellInit`, `@mediaLane@` substituted in default.nix: `aria` = links.txt inbox → lane, detached, session file for resume/retry, ntfy on finish, link archives pruned after an error-free run; `unrarall` = extract in cwd, per-set `.aria2` in-flight guard, verify-before-delete via `unrar vt` name+size, `-d` auto-delete verified sets, `-b` detached), dashboards/, landing.html, hardware-configuration.nix
 ├── home/                      # Shared Home Manager: battery refresh, browsers, cnl2.nix (Click'n'Load listener) + cnl2.py, terminal, theme, git, opencode + opencode-skills/ (portable docx/pdf/pptx/xlsx skills), niri.nix (compositor KDL) + noctalia.nix (shell) + assets/fonts/ (vendored Google Sans Flex)
 ├── pkgs/                      # Custom packages: fluent-icons, zcode (AppImage), mikromcp, is-on-ac
 ├── secrets/                   # SOPS-encrypted per-host secrets (age keys)
@@ -142,9 +141,8 @@ nixosConfigurations.yoga = mkHost {
 `mkHost` applies:
 1. Core modules (always)
 2. Feature modules (always, but toggled via `mkIf`)
-3. Role modules (`modules/roles`, always imported — `roles.media` is enabled per host; also carries `roles.media.ports`, the fleet media-stack port single source)
-4. Hardware modules (if `withHardware = true`)
-5. Profile modules
+3. Hardware modules (if `withHardware = true`)
+4. Profile modules
 6. Infrastructure: sops-nix, home-manager, disko
 7. nixpkgs config with overlays (fluent, zcode, mikromcp, is-on-ac — single overlay stage; an old second overlay that disabled `python313Packages.fastmcp`'s test suite is GONE, as is the quickshell/dms-greeter stage that died with the Hyprland stack 2026-11-14)
 8. Traceability: `system.configurationRevision = self.rev or self.dirtyRev or null` (added 2026-10-19 — `nixos-version --configuration-revision` then answers which commit a running system was built from). nix-media's auto-upgrade references its clone as `git+file:` (since 2026-12-28): a `path:` ref carries no revision, so this stayed `null` on every auto-upgraded generation there
@@ -671,7 +669,7 @@ Any error in the rollback script aborts the service → `OnFailure = "emergency.
 | Disk layout (yoga, latitude) | `hosts/<name>/disks.nix` |
 | Docker containers | `hosts/nix-media/docker.nix` |
 | Monitoring stack | `hosts/nix-media/monitoring.nix` |
-| Media-server service ports | `modules/roles/media.nix` (`roles.media.ports` — consumed by docker binds, Caddy targets, Prometheus scrapes) |
+| Media-server service ports | `hosts/nix-media/media.nix` (`host.media.ports` — consumed by docker binds, Caddy targets, Prometheus scrapes) |
 | SSH hardening (key-only, mgmt LAN) | `modules/core/openssh.nix` + `profiles/laptop.nix` |
 | CI pipeline | `.github/workflows/ci.yml` (push/PR gate) + `bump.yml` (weekly bump) |
 | Nix settings/caches | `modules/core/nix.nix` |

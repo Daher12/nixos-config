@@ -251,7 +251,7 @@ in
           scrape_interval = "60s";
           static_configs = [
             {
-              targets = [ "127.0.0.1:${toString config.roles.media.ports.cadvisor}" ];
+              targets = [ "127.0.0.1:${toString config.host.media.ports.cadvisor}" ];
               labels.instance = "nix-media";
             }
           ];
@@ -261,7 +261,7 @@ in
           scrape_interval = "120s";
           static_configs = [
             {
-              targets = [ "127.0.0.1:${toString config.roles.media.ports.dockerMetrics}" ];
+              targets = [ "127.0.0.1:${toString config.host.media.ports.dockerMetrics}" ];
               labels.instance = "nix-media";
             }
           ];
@@ -336,7 +336,7 @@ in
       enable = true;
       settings = {
         server = {
-          http_port = config.roles.media.ports.grafana;
+          http_port = config.host.media.ports.grafana;
           http_addr = "127.0.0.1";
           # %(domain)s defaults to localhost, which made root_url compose
           # https://localhost/grafana for share links — pin the MagicDNS

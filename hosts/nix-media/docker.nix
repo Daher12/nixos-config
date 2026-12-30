@@ -14,14 +14,15 @@ let
   renderGid = toString config.users.groups.render.gid;
   videoGid = toString config.users.groups.video.gid;
 
-  # ID Mapping from Media Role
-  uid = toString config.roles.media.nfsAnonUid;
-  gid = toString config.roles.media.nfsAnonGid;
+  # ID mapping: the main user's uid/gid, pinned in hosts/nix-media/default.nix
+  # (media.nix reuses them as the NFS anon ids)
+  uid = toString config.users.users.${mainUser}.uid;
+  gid = toString config.users.groups.${mainUser}.gid;
 
-  # Fleet service ports (roles.media.ports — single source with monitoring.nix
+  # Fleet service ports (host.media.ports — single source with monitoring.nix
   # scrape targets and caddy.nix proxy targets). Container-side ports in the
   # mappings below are image-fixed literals.
-  portCfg = config.roles.media.ports;
+  portCfg = config.host.media.ports;
 
   # Service Configuration
   tz = config.time.timeZone;

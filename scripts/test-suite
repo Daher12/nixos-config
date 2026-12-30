@@ -173,14 +173,14 @@ cmd_suggest() {
         ;;
       modules/features/zswap.nix) run[yoga-s2h-logic]=1 ;;
       hosts/yoga/yoga-s2h.nix) run[yoga-s2h-logic]=1 ;;
-      modules/roles/media.nix | hosts/nix-media/maintenance.nix | hosts/nix-media/ntfy.nix | hosts/nix-media/docker.nix)
+      hosts/nix-media/media.nix | hosts/nix-media/maintenance.nix | hosts/nix-media/ntfy.nix | hosts/nix-media/docker.nix)
         run[nix-media-upgrade-pipeline]=1
         ;;
       # Broad smoke: the shared module trees and latitude's host module flow
       # through host-units-smoke's full-repo eval. NOT profiles/*: that test
       # imports no profile (its own header says so), so a profile-only edit
       # cannot be exercised by it — the fast tier's dry-builds cover those.
-      modules/core/* | modules/features/* | modules/roles/* | modules/hardware/* | hosts/latitude/*)
+      modules/core/* | modules/features/* | modules/hardware/* | hosts/latitude/*)
         run[host-units-smoke]=1
         ;;
       # A changed test file (or its helper) is itself a reason to run it.

@@ -230,7 +230,7 @@
           zswapModule = ./modules/features/zswap.nix;
         })
         // (pkgs.callPackage ./tests/nix-media-pipeline.nix {
-          mediaRoleModule = ./modules/roles/media.nix;
+          mediaModule = ./hosts/nix-media/media.nix;
           maintenanceModule = ./hosts/nix-media/maintenance.nix;
           ntfyModule = ./hosts/nix-media/ntfy.nix;
           dockerModule = ./hosts/nix-media/docker.nix;
@@ -239,7 +239,6 @@
         // (pkgs.callPackage ./tests/host-units-smoke.nix {
           coreModule = ./modules/core;
           featuresModule = ./modules/features;
-          rolesModule = ./modules/roles;
           hardwareModule = ./modules/hardware;
           diskoModule = inputs.disko.nixosModules.disko;
           homeManagerModule = inputs.home-manager.nixosModules.home-manager;

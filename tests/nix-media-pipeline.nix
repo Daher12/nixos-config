@@ -26,7 +26,7 @@
 {
   testers,
   pkgs,
-  mediaRoleModule,
+  mediaModule,
   maintenanceModule,
   ntfyModule,
   dockerModule,
@@ -54,13 +54,12 @@ in
         _module.args.mainUser = "dk";
         imports = [
           sopsStubModule
-          mediaRoleModule
+          mediaModule
           maintenanceModule
           ntfyModule
           dockerModule
         ];
 
-        roles.media.enable = true;
         time.timeZone = "UTC";
 
         # docker.nix reads the silo SECRET_KEY env file via
@@ -73,8 +72,12 @@ in
 
         users.users.dk = {
           isNormalUser = true;
+          uid = 1001;
+          group = "dk";
           extraGroups = [ "docker" ];
         };
+
+        users.groups.dk.gid = 982;
 
         # Upstream calls this by absolute path — swap it, not PATH.
         system.build.nixos-rebuild = lib.mkForce fakeRebuild;

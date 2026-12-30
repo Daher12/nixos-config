@@ -24,7 +24,6 @@ let
   baseModules = [
     ../modules/core
     ../modules/features
-    ../modules/roles
   ]
   ++ nixpkgs.lib.optional withHardware ../modules/hardware
   # Physical-machine optimizations (fwupd, firmware) — every current host is

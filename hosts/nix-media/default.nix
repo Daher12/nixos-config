@@ -10,7 +10,6 @@
 let
   lanIf = "enp1s0";
   sshPort = 26;
-  nfsPort = 2049;
 
   # Staging lane for the media pipeline: the ONLY directory the pipeline
   # targets — aria downloads into it (-d) and mnamer-tools scans it
@@ -29,6 +28,7 @@ in
   imports = [
     ./hardware-configuration.nix
 
+    ./media.nix
     ./docker.nix
     ./monitoring.nix
     ./caddy.nix
@@ -72,12 +72,6 @@ in
     # SSH's browser re-auth no longer blocks automation). Additive to any
     # imperative ~/.ssh/authorized_keys (see the option's description).
     users.authorizedKeys = fleetKeys.users.dk;
-  };
-
-  roles.media = {
-    enable = true;
-    nfsAnonUid = 1001;
-    nfsAnonGid = 982;
   };
 
   system.stateVersion = "24.05";
@@ -221,17 +215,16 @@ in
       # - SSH port 26 LAN-wide (services.openssh.openFirewall below) — the
       #   management path on the home network; key-only auth via core.openssh
       #   (PasswordAuthentication and KbdInteractiveAuthentication off).
-      # - roles.media handles the NFS exports.
+      # - media.nix owns the NFS export and its tailscale0 port.
       # tailscale0 is trusted wholesale via features.vpn.tailscale — the
       # remote path from outside the LAN. Listing the ports documents
       # intent and survives trustInterface=false.
       interfaces."tailscale0".allowedTCPPorts = [
-        nfsPort
         config.features.litellm.port
         # Silo's HTTPS listener (caddy.nix :8443) — documents intent and
         # survives trustInterface=false like the entries above. LAN devices
         # use the container's HTTP port 8090 directly (docker DNAT) instead.
-        config.roles.media.ports.siloHttps
+        config.host.media.ports.siloHttps
       ];
     };
   };
@@ -257,12 +250,12 @@ in
 
   users = {
     users.${mainUser} = {
-      uid = config.roles.media.nfsAnonUid;
+      uid = 1001; # also the NFS anon uid (media.nix)
       extraGroups = [ "docker" ];
     };
 
     groups = {
-      ${mainUser}.gid = config.roles.media.nfsAnonGid;
+      ${mainUser}.gid = 982;
 
       # Hardware GID pins consumed by docker.nix (--group-add for /dev/dri
       # access). Values equal the nixpkgs defaults (config-side no-op) — the
