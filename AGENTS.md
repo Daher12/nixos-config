@@ -16,8 +16,8 @@ branch (and `dux-shell` for the DMS testbed) — don't resurrect it on main.
 
 - `hosts/<name>/` — per-host NixOS modules (`default.nix`, hardware/disks, home-manager user config in `home.nix`)
 - `home/` — shared home-manager modules (battery-refresh, browsers, git, niri, noctalia, opencode, terminal, theme), imported via `../../home`
-- `modules/` — shared NixOS option modules (`modules/core`, `modules/features`, `modules/hardware`, `modules/roles`)
-- `profiles/` — hardware/system profiles
+- `modules/` — shared NixOS option modules (`modules/core`, `modules/features`, `modules/hardware`)
+- `profiles/` — machine-class bundles applied by `mkHost` (`laptop`, `desktop-gnome`, `desktop-niri`): `mkDefault` values, no option declarations
 - `pkgs/` — custom nix packages (e.g. `mikromcp.nix`)
 - `tests/` — NixOS VM tests (7 of them; run via `scripts/test-suite vm`, not part of `checks`) plus `tests/mnamer-tools/` (Python unit battery for the media tools, runs as the flake check `mnamer-tools`)
 - `secrets/` — sops-nix encrypted secrets (hosts/yoga.yaml, hosts/latitude.yaml, hosts/nix-media.yaml, hosts/nix-media-litellm.yaml, hosts/nix-media-silo.yaml)
@@ -27,7 +27,8 @@ branch (and `dux-shell` for the DMS testbed) — don't resurrect it on main.
 ## Conventions
 
 - Flake-based: `nixosConfigurations` per host, home-manager integrated per user.
-- Module style: 4-attr function headers (`{ config, lib, pkgs, ... }:`), nixfmt formatting, option-based feature toggles: NixOS side `features.*` (opt-in), `core.*`, `hardware.*`, `roles.*`; home-manager side top-level namespaces (`browsers.*`, `desktop.*`, `programs.terminal`, `opencode`, `custom.*`).
+- Module style: 4-attr function headers (`{ config, lib, pkgs, ... }:`), nixfmt formatting, option-based feature toggles: NixOS side `features.*` (opt-in), `core.*`, `hardware.*`; home-manager side top-level namespaces (`browsers.*`, `desktop.*`, `programs.terminal`, `opencode`, `custom.*`).
+- Layering rule — where a setting goes: `modules/` = how something works (option declarations + `mkIf` bodies; `core.*`/`hardware.*` may hold fleet-wide defaults and read `features.*`); `profiles/` = what a class of machine wants (`mkDefault` values, no options); `hosts/` = identity, hardware, deviations from the profile defaults and one-off services. A setting used by exactly one host lives in that host's directory, never in a shared module.
 - Impermanence is in use: user state must be explicitly persisted via `home.persistence."/persist"` or `environment.persistence."/persist/system"`. If you add a program that writes state to `$HOME`, add the corresponding persistence entries.
 - Secrets never go into plain files — use sops-nix (`secrets/`, `.sops.yaml`). Never commit plaintext keys; `api.key`-style files must stay out of commits.
 - Package overrides that fix runtime issues should carry a comment explaining why (see the `niri-session` patch in `modules/features/desktop-niri.nix` — a `symlinkJoin` postBuild, with the comment explaining why it is not `overrideAttrs`).

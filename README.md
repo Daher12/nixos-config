@@ -117,8 +117,7 @@ nixos-config/
 │   ├── core/           # always on: boot, nix, users, networking, ssh, audio…
 │   ├── features/       # opt-in per host: desktop, impermanence, VPN, VMs,
 │   │                   #   secure boot, TLP, zram, mnamer, sops…
-│   ├── hardware/       # AMD/Intel GPU, dGPU off-switch, KVM, Ryzen TDP
-│   └── roles/          # server roles (media: NFS export)
+│   └── hardware/       # AMD/Intel GPU, dGPU off-switch, KVM, Ryzen TDP
 ├── profiles/           # role bundles: laptop, desktop-gnome, desktop-niri
 ├── hosts/              # per-machine config + home-manager glue
 ├── home/               # shared home-manager: browsers, terminal, theme, git,
@@ -131,6 +130,8 @@ nixos-config/
 ├── scripts/            # install.sh, update-safe, test-suite
 └── .github/workflows/  # CI on every push, weekly input bump, opencode PR bot
 ```
+
+Where things go: `modules/` is how something works, `profiles/` is what a class of machine wants (`mkDefault` values), `hosts/` is identity, hardware, deviations and one-off services.
 
 Every host is one `mkHost` call in `flake.nix`:
 
