@@ -6,11 +6,11 @@
 
 let
   pname = "zcode";
-  version = "4.2.1";
+  version = "4.2.4";
 
   src = fetchurl {
     url = "https://cdn-zcode.z.ai/zcode/electron/releases/${version}/linux-x64/ZCode-${version}-linux-x64.AppImage";
-    hash = "sha256-Ma4v5lm9LbTze2dUZbNZP4VAd2EyhNnwIsCYwUbWks0=";
+    hash = "sha256-eMHb2VkUct+SVurIaFzZeFZ+ztvx+LShqBEDfxijD+U=";
   };
 
   appimageContents = appimageTools.extract {
