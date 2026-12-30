@@ -10,6 +10,7 @@
     bluetooth.enable = lib.mkDefault true;
     power-tlp.enable = lib.mkDefault true;
     zram.enable = lib.mkDefault true;
+    swapfile.enable = lib.mkDefault true; # disk overflow tier; size per host
     network-optimization.enable = lib.mkDefault true;
     # Laptops want the zen kernel; the module itself stays opt-in
     # (features.kernel default-true would force it onto every host).

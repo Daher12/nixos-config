@@ -114,7 +114,7 @@ A personal NixOS flake managing **3 hosts** (yoga, latitude, nix-media) with a m
 
 | File | Includes |
 |------|----------|
-| `laptop.nix` | bluetooth, TLP, zram (latitude; yoga overrides it off in favour of zswap), network-optimization, zen kernel, oomd, SecureBoot, Tailscale, `pkgs.libva-utils` (lifted from both host files 2026-10-19). Fleet laptop baseline moved here from the host files 2026-10-17: `core.users.description`, `core.openssh` (mgmt-LAN SSH), `features.nas`/`features.brave`/`features.spotify` enables, nftables firewall hardening comment + `openssh.openFirewall = false`. system76-scheduler was removed here 2026-11-25 (foreground boost has no niri/GNOME-shell integration in this fleet — execsnoop watcher + renice-on-every-exec with no benefit; see the comment in the file) |
+| `laptop.nix` | bluetooth, TLP, zram (latitude; yoga overrides it off in favour of zswap), swapfile (disk overflow tier, `mkDefault`; size per host), network-optimization, zen kernel, oomd, SecureBoot, Tailscale, `pkgs.libva-utils` (lifted from both host files 2026-10-19). Fleet laptop baseline moved here from the host files 2026-10-17: `core.users.description`, `core.openssh` (mgmt-LAN SSH), `features.nas`/`features.brave`/`features.spotify` enables, nftables firewall hardening comment + `openssh.openFirewall = false`. system76-scheduler was removed here 2026-11-25 (foreground boost has no niri/GNOME-shell integration in this fleet — execsnoop watcher + renice-on-every-exec with no benefit; see the comment in the file) |
 | `desktop-gnome.nix` | GNOME desktop, fonts |
 | `desktop-niri.nix` | niri + Noctalia desktop, fonts + `greeter.autoLogin` |
 

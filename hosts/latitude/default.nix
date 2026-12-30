@@ -121,10 +121,10 @@ in
   };
 
   # --- Swap ---
-  # Disk overflow for zram via features.swapfile — module defaults (8G at
+  # Disk overflow for zram: features.swapfile.enable comes from
+  # profiles/laptop.nix (mkDefault) — the module defaults (8G at
   # /var/lib/swap/swapfile, priority below zram's 10) fit this smaller-RAM
   # host (the yoga lesson: zram-only + oomd ManagedOOMSwap=kill ends in
   # killed sessions, not slowness). Plain file on the ext4 root; no
   # hibernation here, so no offset bookkeeping.
-  features.swapfile.enable = true;
 }

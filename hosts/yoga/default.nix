@@ -313,8 +313,8 @@
   # module). /var/lib/swap is on /persist so the file survives root reset;
   # btrfs mkswapfile keeps it NOCOW-safe (NODATACOW also excludes the file
   # from compression). 16G for hibernation-image headroom.
+  # enable itself is the laptop-profile default; only the size is host-specific.
   features.swapfile = {
-    enable = true;
     sizeMiB = 16 * 1024;
   };
 
