@@ -179,6 +179,8 @@
     microsoft-v6-avoid.enable = true;
 
     desktop-gnome.autoLogin = true; # only effective in the yoga-gnome attr (GDM)
+    # Niri attr: session starts behind the Noctalia lock screen.
+    desktop-niri.greeter.autoLogin = true;
 
     onlyoffice = {
       enable = true;
