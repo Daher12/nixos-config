@@ -59,7 +59,7 @@ A personal NixOS flake managing **3 hosts** (yoga, latitude, nix-media) with a m
 
 | File | Purpose |
 |------|---------|
-| `audio.nix` | PipeWire audio, ALSA, PulseAudio, JACK, 48kHz clock |
+| `audio.nix` | PipeWire audio, ALSA, PulseAudio; `services.pipewire.enable` defaults to "a desktop feature is on", so headless nix-media carries no audio stack and no override; clock quantum cap |
 | `boot.nix` | systemd-boot, Plymouth, `/tmp` tmpfs (no scheduler udev rule since 2026-10-24 — kernel defaults are `none`/NVMe and `mq-deadline`/SATA; the old rule forced `none` onto the SATA SSD) |
 | `input.nix` | libinput input handling |
 | `locale.nix` | Timezone, locale, German XKB layout (fleet-wide — console VTs + LUKS prompt derive their keymap from it via `useXkbConfig`; previously GNOME-only, which left yoga/nix-media consoles on `us`) |

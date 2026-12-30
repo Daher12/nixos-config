@@ -1,5 +1,8 @@
 { config, lib, ... }:
 
+let
+  desktop = config.features.desktop-gnome.enable || config.features.desktop-niri.enable;
+in
 {
   # rtkit is only meaningful for the pipewire/wireplumber clients; tying the
   # default to pipewire.enable keeps headless hosts (nix-media) from pulling
@@ -7,7 +10,7 @@
   security.rtkit.enable = lib.mkDefault config.services.pipewire.enable;
 
   services.pipewire = {
-    enable = lib.mkDefault true;
+    enable = lib.mkDefault desktop;
     alsa.enable = lib.mkDefault true;
     alsa.support32Bit = lib.mkDefault true;
     pulse.enable = lib.mkDefault true;

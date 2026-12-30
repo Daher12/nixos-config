@@ -305,10 +305,5 @@ in
     # no host-side restatement needed.
 
     # thermald comes from hardware.intel-gpu (mkDefault)
-    # Server host — no audio stack needed. Overrides mkDefault in modules/core/audio.nix.
-    # (pulseaudio.enable = false is the upstream default once pipewire is off.)
-    pipewire.enable = false;
   };
-  # security.rtkit.enable not set: audio.nix ties the rtkit default to
-  # pipewire.enable, so this host lands at false with the stack disabled.
 }
